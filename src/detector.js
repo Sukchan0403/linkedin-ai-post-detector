@@ -263,6 +263,63 @@
       },
     },
 
+    // ── 한국어 뉴스 요약형 AI 글 ────────────────────────
+    {
+      id: 'ko-hedge',
+      run({ text, korean }) {
+        if (!korean) return null;
+        const patterns = [
+          /다만[,\s][^.!?\n]{2,60}(아니|않|수 있|필요|주의)/g,
+          /물론[,\s][^.!?\n]{2,50}(지만|겠지만|으나)/g,
+          /(그대로|곧바로|단정)[^.!?\n]{0,15}(볼 수는|보기는|하기는) (없|어렵)/g,
+        ];
+        const hits = patterns.reduce((n, re) => n + countMatches(text, re), 0);
+        if (!hits) return null;
+        return {
+          points: Math.min(hits * 0.9, 1.5),
+          reason: `"다만 ~는 아니다" 식으로 한계를 덧붙이는 문장 ${hits}회`,
+        };
+      },
+    },
+    {
+      id: 'ko-speculative-ending',
+      run({ lines, korean }) {
+        if (!korean) return null;
+        const tail = lines.slice(-3);
+        const hit = tail.some((l) =>
+          /(을까|일까|할까|될까|갈까|질까|있을까|없을까|올까|낼까)\?[\s️\p{Extended_Pictographic}]*$/u.test(l),
+        );
+        if (!hit) return null;
+        return { points: 1.0, reason: '"~까?" 같은 추측형 질문으로 마무리' };
+      },
+    },
+    {
+      id: 'link-in-comment',
+      run({ text }) {
+        const re = [
+          /(링크|원문|출처|자세한 (내용|건)|전문)[은는도]?\s?(첫\s?번?째?\s?)?댓글(에|로|란)/,
+          /\blinks? (is |are )?in (the )?(first )?comments?\b/i,
+        ];
+        if (!re.some((r) => r.test(text))) return null;
+        return { points: 1.0, reason: '링크를 본문 대신 댓글로 미룸 (노출용 패턴)' };
+      },
+    },
+    {
+      id: 'ko-news-digest',
+      run({ text, korean }) {
+        if (!korean) return null;
+        const numbers = countMatches(text, /\d[\d,.·]*/g);
+        if (numbers < 8) return null;
+        const firstPerson = /(^|[\s"'(])(나는|난|내가|내 |나도|저는|전 |제가|제 |저도|우리)/.test(text);
+        const reaction = /(대박|헐|미쳤|놀랐|신기|의외|솔직히|개인적으로|ㅋ|ㅎ|ㅠ|!)/.test(text);
+        if (firstPerson || reaction) return null;
+        return {
+          points: 1.2,
+          reason: `숫자 ${numbers}개를 나열하면서 글쓴이 본인의 생각·반응이 없음 (기사 요약형)`,
+        };
+      },
+    },
+
     // ── 사람 글 신호 (음수) ─────────────────────────────
     {
       id: 'casual',

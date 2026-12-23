@@ -44,6 +44,32 @@ const AI_KO = `결론부터 말하면, 실패는 끝이 아니라 시작입니�
 
 const HUMAN_KO = `오늘 해커톤 끝남 ㅋㅋ 밤새서 만든 거 결국 데모 직전에 서버 터져서 로컬로 시연함;; 그래도 심사위원분이 아이디어 좋다고 해주셔서 다행이었음. 팀원들 진짜 고생 많았고 다음엔 배포부터 미리 해두기로 함 ㅠㅠ 사진은 새벽 4시의 우리 모습`;
 
+// 반말로 다시 쓴 뉴스 요약형 글 (실제 피드에서 놓쳤던 유형)
+const NEWS_DIGEST_KO = `'100일의 거짓말'이 끝났는데도 박진영이 12월 배우 브랜드평판 1위를 찍었어. 한국기업평판연구소가 11월 22일부터 12월 22일까지 배우 100명의 빅데이터 1억2810만여 개를 분석한 결과야. 박진영의 지수는 726만3847, 2위 김유정은 614만9439로 같은 작품 두 주연 사이에 110만 넘는 차이가 났어. 연구소는 종영 이후 예능과 광고에서 활약한 점을 배경으로 꼽았고, 네 가지 세부 지수가 모두 160만을 넘었대. 3위는 전도연, 4·5위는 신민아와 김혜윤이었고. 다만 민간 연구소의 온라인 데이터 지수라 인기나 연기력을 그대로 잰 숫자는 아니래. 그럼 이 기세가 1월 순위까지 이어질까? 👀
+
+원문 링크는 첫 댓글에 남겨둘게.`;
+
+// 같은 뉴스를 사람이 공유한 글 (오탐 방지용)
+const NEWS_SHARE_HUMAN_KO = `오늘 본 기사인데 좀 의외였음. 박진영이 12월 배우 브랜드평판 1위라는데 드라마 끝난 지 꽤 됐는데도 1위인 건 신기하다 ㅋㅋ 예능이랑 광고 효과가 큰 듯. 나는 김유정이 1위일 줄 알았는데 2위였고 3위는 전도연이었음.`;
+
+const NEWS_SHARE_FORMAL_KO = `오늘 발표된 12월 배우 브랜드평판에서 박진영 배우가 1위를 했다고 합니다. 개인적으로 드라마를 재밌게 봐서 반가운 소식이네요. 저는 특히 종영 후 예능에서 보여준 모습이 인상적이었습니다. 2위는 김유정 배우, 3위는 전도연 배우였습니다. 기사 링크는 첫 댓글에 남깁니다.`;
+
+test('반말 뉴스 요약형 AI 글은 사람 문체로 나오지 않는다', () => {
+  const r = analyze(NEWS_DIGEST_KO);
+  assert.notEqual(r.label, 'human', JSON.stringify(r, null, 2));
+  const ids = r.reasons.map((x) => x.id);
+  for (const id of ['ko-hedge', 'ko-speculative-ending', 'link-in-comment', 'ko-news-digest']) {
+    assert.ok(ids.includes(id), `${id} 규칙이 걸려야 함: ${ids}`);
+  }
+});
+
+test('사람이 뉴스를 공유한 글은 AI로 찍지 않는다', () => {
+  for (const t of [NEWS_SHARE_HUMAN_KO, NEWS_SHARE_FORMAL_KO]) {
+    const r = analyze(t);
+    assert.notEqual(r.label, 'ai', JSON.stringify(r, null, 2));
+  }
+});
+
 test('짧은 글은 판정하지 않는다', () => {
   const r = analyze('Great news everyone!');
   assert.equal(r.label, 'short');
