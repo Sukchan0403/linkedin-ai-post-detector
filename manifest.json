@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "AI Post Detector for LinkedIn",
+  "version": "0.1.0",
+  "description": "LinkedIn 피드 글마다 AI 문체 점수와 근거를 보여줍니다. 판단은 사용자가 합니다.",
+  "permissions": ["storage"],
+  "action": {
+    "default_popup": "popup/popup.html",
+    "default_title": "AI Post Detector"
+  },
+  "content_scripts": [
+    {
+      "matches": ["https://www.linkedin.com/*"],
+      "js": ["src/detector.js", "src/content.js"],
+      "css": ["src/content.css"],
+      "run_at": "document_idle"
+    }
+  ]
+}

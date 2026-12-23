@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI Post Detector · Playground</title>
+  <link rel="stylesheet" href="../src/content.css">
+  <style>
+    body {
+      max-width: 720px;
+      margin: 40px auto;
+      padding: 0 20px;
+      font: 15px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Apple SD Gothic Neo", sans-serif;
+      color: #1d2226;
+      background: #f4f2ee;
+    }
+    h1 { margin: 0 0 4px; font-size: 22px; }
+    .sub { margin: 0 0 20px; color: #5f6b7a; }
+    .card { padding: 16px; border: 1px solid #e0dfdc; border-radius: 10px; background: #fff; }
+    textarea {
+      width: 100%;
+      min-height: 220px;
+      padding: 12px;
+      border: 1px solid #c9d0d8;
+      border-radius: 8px;
+      font: inherit;
+      resize: vertical;
+      box-sizing: border-box;
+    }
+    .samples { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
+    .samples button {
+      padding: 4px 10px;
+      border: 1px solid #c9d0d8;
+      border-radius: 999px;
+      background: #fff;
+      font: inherit;
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .samples button:hover { background: #f0f2f5; }
+    #result { margin-top: 16px; }
+    #result .aipd { margin: 0; }
+    #result .aipd__panel { display: block; }
+  </style>
+</head>
+<body>
+  <h1>🤖 AI Post Detector</h1>
+  <p class="sub">LinkedIn 글을 붙여넣으면 AI 문체 점수와 근거를 보여줍니다.</p>
+
+  <div class="card">
+    <textarea id="input" placeholder="여기에 글을 붙여넣으세요"></textarea>
+    <div class="samples">
+      <button type="button" data-sample="aiEn">예시: AI 영어 글</button>
+      <button type="button" data-sample="humanEn">예시: 사람 영어 글</button>
+      <button type="button" data-sample="aiKo">예시: AI 한국어 글</button>
+      <button type="button" data-sample="humanKo">예시: 사람 한국어 글</button>
+    </div>
+    <div id="result"></div>
+  </div>
+
+  <script src="../src/detector.js"></script>
+  <script>
+    const SAMPLES = {
+      aiEn: `I'm thrilled to announce that I've joined Acme as a Senior Product Manager! 🚀
+
+But here's the thing — this journey wasn't easy.
+
+The result? A complete shift in how I think about leadership.
+
+Here's what I learned along the way:
+
+✅ Growth happens outside your comfort zone
+✅ Mentorship is a game-changer
+✅ Consistency beats intensity
+
+It's not about the title. It's about the impact you create.
+
+What do you think? Agree?
+
+#Leadership #Growth #CareerJourney`,
+      humanEn: `ok so i finally shipped the thing lol. took way longer than i thought because the auth flow kept breaking on safari and i had no idea why for like 3 days. turns out it was a cookie SameSite issue, which, sure, classic. anyway it's live now, link in comments if you wanna break it. huge thanks to Min for debugging with me at 2am!!`,
+      aiKo: `결론부터 말하면, 실패는 끝이 아니라 시작입니다.
+
+지난 1년간 저는 세 번의 프로젝트에서 실패했습니다.
+
+결과는? 그 어느 때보다 성장한 제가 있었습니다.
+
+이 경험을 통해 배운 점은 다음과 같습니다.
+
+✅ 작은 성공을 꾸준히 쌓는 것
+✅ 피드백을 두려워하지 않는 것
+✅ 끊임없이 도전하는 것
+
+여러분은 어떻게 생각하시나요?
+
+#성장 #커리어 #회고`,
+      humanKo: `오늘 해커톤 끝남 ㅋㅋ 밤새서 만든 거 결국 데모 직전에 서버 터져서 로컬로 시연함;; 그래도 심사위원분이 아이디어 좋다고 해주셔서 다행이었음. 팀원들 진짜 고생 많았고 다음엔 배포부터 미리 해두기로 함 ㅠㅠ 사진은 새벽 4시의 우리 모습`,
+    };
+
+    const D = window.AIPostDetector;
+    const input = document.getElementById('input');
+    const out = document.getElementById('result');
+
+    function h(tag, cls, text) {
+      const n = document.createElement(tag);
+      if (cls) n.className = cls;
+      if (text != null) n.textContent = text;
+      return n;
+    }
+
+    function render() {
+      const r = D.analyze(input.value);
+      out.replaceChildren();
+      if (!input.value.trim()) return;
+
+      const badge = h('div', `aipd aipd--${r.label}`);
+      badge.append(
+        h('span', 'aipd__pill', r.label === 'short'
+          ? `🤖 ${D.LABELS.short} — 조금 더 긴 글이 필요해요`
+          : `🤖 ${r.score}% · ${D.LABELS[r.label]}`),
+      );
+
+      if (r.label !== 'short') {
+        const panel = h('div', 'aipd__panel');
+        if (r.reasons.length) {
+          const ul = h('ul', 'aipd__reasons');
+          for (const x of r.reasons) {
+            const li = h('li', x.points < 0 ? 'aipd__reason aipd__reason--human' : 'aipd__reason');
+            li.append(h('span', 'aipd__pts', `${x.points > 0 ? '+' : ''}${x.points}`), h('span', null, x.text));
+            ul.append(li);
+          }
+          panel.append(ul);
+        } else {
+          panel.append(h('p', 'aipd__empty', '눈에 띄는 AI 문체 패턴이 없습니다.'));
+        }
+        panel.append(h('p', 'aipd__note', '문체 패턴 기반 추정입니다. AI가 썼다는 증거가 아닙니다.'));
+        badge.append(panel);
+      }
+      out.append(badge);
+    }
+
+    input.addEventListener('input', render);
+    document.querySelectorAll('[data-sample]').forEach((b) =>
+      b.addEventListener('click', () => {
+        input.value = SAMPLES[b.dataset.sample];
+        render();
+      }),
+    );
+  </script>
+</body>
+</html>

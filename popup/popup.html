@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <link rel="stylesheet" href="popup.css">
+</head>
+<body>
+  <header>
+    <h1>🤖 AI Post Detector</h1>
+    <label class="switch">
+      <input type="checkbox" id="enabled" checked>
+      <span>켜기</span>
+    </label>
+  </header>
+
+  <section class="hero">
+    <div class="hero__num" id="aiRatio">–</div>
+    <div class="hero__label">내 피드에서 AI 문체가 강한 글의 비율</div>
+  </section>
+
+  <div class="bar" id="bar">
+    <span class="bar__ai" id="barAi"></span>
+    <span class="bar__mixed" id="barMixed"></span>
+    <span class="bar__human" id="barHuman"></span>
+  </div>
+
+  <dl class="stats">
+    <div><dt>분석한 글</dt><dd id="total">0</dd></div>
+    <div><dt>평균 점수</dt><dd id="avg">–</dd></div>
+    <div><dt class="ai">AI 문체</dt><dd id="ai">0</dd></div>
+    <div><dt class="mixed">애매함</dt><dd id="mixed">0</dd></div>
+    <div><dt class="human">사람 문체</dt><dd id="human">0</dd></div>
+    <div><dt>남긴 피드백</dt><dd id="feedback">0</dd></div>
+  </dl>
+
+  <footer>
+    <button id="export" type="button">데이터 내보내기</button>
+    <button id="reset" type="button" class="danger">초기화</button>
+  </footer>
+
+  <p class="note">문체 패턴 기반 추정이며 AI 작성의 증거가 아닙니다.</p>
+
+  <script src="popup.js"></script>
+</body>
+</html>
