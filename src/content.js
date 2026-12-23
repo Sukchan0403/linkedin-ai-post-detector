@@ -22,10 +22,25 @@
     '.feed-shared-text',
     '[data-view-name="feed-commentary"]',
     '[data-test-id="main-feed-activity-card__commentary"]',
+    '[data-testid="expandable-text-box"]',
   ].join(',');
 
+  // 클래스명이 난독화돼 위 셀렉터가 안 맞을 때 쓰는 대체 탐지용.
+  // 본문 텍스트는 보통 dir="ltr" 요소나 "더보기" 박스 안에 들어 있다.
+  const FALLBACK_TEXT_SELECTORS = [
+    '[data-testid="expandable-text-box"]',
+    'span[dir="ltr"]',
+    'div[dir="ltr"]',
+    'p[dir="ltr"]',
+  ].join(',');
+  const FALLBACK_CONTAINER = '[data-urn], [data-id], [role="article"], [role="listitem"], [componentkey]';
+  const FALLBACK_EXCLUDE = '.aipd, [contenteditable="true"], [role="textbox"], header, nav, aside, form';
+  const MIN_TEXT = 60; // 이보다 짧은 텍스트 조각은 본문 후보로 보지 않는다
+  const MAX_TEXT = 6000; // LinkedIn 글 최대 길이(3000자)보다 크면 본문이 아니라 큰 컨테이너
+
   const MAX_STORED = 3000;
-  const state = new WeakMap(); // post element → { length, badge }
+  const state = new WeakMap(); // text element → { length, badge }
+  const stats = { selectorHits: 0, fallbackHits: 0, badges: 0, lastScan: null };
   let enabled = true;
   let pendingResults = {};
   let flushTimer = null;
@@ -143,15 +158,55 @@
     });
   }
 
-  function processPost(post) {
-    if (isNestedPost(post)) return;
-    const textEl = post.querySelector(TEXT_SELECTORS);
-    if (!textEl) return;
+  function textLength(node) {
+    return (node.textContent || '').trim().length;
+  }
 
+  // 1단계: 알려진 LinkedIn 구조로 찾기
+  function findBySelectors(targets) {
+    for (const post of document.querySelectorAll(POST_SELECTORS)) {
+      if (isNestedPost(post)) continue;
+      const textEl = post.querySelector(TEXT_SELECTORS);
+      if (textEl && !textEl.closest('.aipd')) targets.set(textEl, post);
+    }
+  }
+
+  function hasFallbackAncestor(node, root) {
+    for (let a = node.parentElement; a && a !== root; a = a.parentElement) {
+      if (a.matches(FALLBACK_TEXT_SELECTORS) && textLength(a) <= MAX_TEXT) return true;
+    }
+    return false;
+  }
+
+  // 2단계: 클래스명과 무관하게 "본문처럼 보이는 텍스트 덩어리" 찾기
+  function findByFallback(targets) {
+    const root = document.querySelector('main') || document.body;
+    const known = [...targets.keys()];
+    for (const node of root.querySelectorAll(FALLBACK_TEXT_SELECTORS)) {
+      if (node.closest(FALLBACK_EXCLUDE)) continue;
+      const len = textLength(node);
+      if (len < MIN_TEXT || len > MAX_TEXT) continue;
+      if (hasFallbackAncestor(node, root)) continue; // 가장 바깥 본문 덩어리만
+      if (known.some((k) => k === node || k.contains(node) || node.contains(k))) continue;
+      targets.set(node, node.closest(FALLBACK_CONTAINER) || node.parentElement);
+    }
+  }
+
+  function findTargets() {
+    const targets = new Map(); // text element → post element
+    findBySelectors(targets);
+    const bySelectors = targets.size;
+    findByFallback(targets);
+    stats.selectorHits = bySelectors;
+    stats.fallbackHits = targets.size - bySelectors;
+    return targets;
+  }
+
+  function processPost(textEl, post) {
     const text = textEl.innerText || '';
-    const prev = state.get(post);
+    const prev = state.get(textEl);
     // "더보기"를 눌러 본문이 늘어났을 때만 다시 분석
-    if (prev && Math.abs(prev.length - text.length) < 20) return;
+    if (prev && prev.badge.isConnected && Math.abs(prev.length - text.length) < 20) return;
 
     const result = D.analyze(text);
     const id = postId(post, text);
@@ -162,14 +217,16 @@
       textEl.parentElement.insertBefore(badge, textEl);
     }
     renderBadge(badge, id, text, result);
-    state.set(post, { length: text.length, badge });
+    state.set(textEl, { length: text.length, badge });
 
     if (result.label !== 'short') saveResult(id, result);
   }
 
   function scan() {
     if (!enabled) return;
-    document.querySelectorAll(POST_SELECTORS).forEach(processPost);
+    findTargets().forEach((post, textEl) => processPost(textEl, post));
+    stats.badges = document.querySelectorAll('.aipd').length;
+    stats.lastScan = Date.now();
   }
 
   let scheduled = false;
@@ -184,14 +241,22 @@
 
   function removeAllBadges() {
     document.querySelectorAll('.aipd').forEach((b) => b.remove());
-    document.querySelectorAll(POST_SELECTORS).forEach((p) => state.delete(p));
+    stats.badges = 0;
   }
+
+  // 팝업의 진단 요청에 응답
+  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg && msg.type === 'aipd:status') {
+      sendResponse({ ...stats, enabled, url: location.pathname });
+    }
+  });
 
   // ── 시작 ─────────────────────────────────────────────
 
   chrome.storage.local.get({ enabled: true }).then((s) => {
     enabled = s.enabled;
     scan();
+    console.info('[AI Post Detector] 실행 중', { ...stats });
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {
