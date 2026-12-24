@@ -3,6 +3,8 @@
 기준선 모델: 글자 n-gram TF-IDF + 로지스틱 회귀.
 
 - 학습: data/train/{human,ai}.jsonl  (match_format.py 로 길이·형식을 맞춘 것)
+        + data/raw/train_ai_manual.jsonl (ChatGPT·Gemini 웹에서 직접 만든 글, import_manual.py) 가 있으면 추가.
+          AI 글이 사람 글보다 많아지므로 class_weight="balanced" 로 두 쪽 비중을 맞춘다
 - 평가: data/eval/{human,ai}.jsonl   (학습에 절대 쓰지 않는 평가 세트)
 - 학습 데이터 안에서 5-fold 교차검증, 그리고 "처음 보는 생성 모델" 일반화 검사(leave-one-generator-out)
 - 브라우저에서 쓸 수 있도록 어휘·IDF·가중치를 JSON 으로 내보낸다 (models/baseline.json)
@@ -35,15 +37,31 @@ ENDING_RE = re.compile(r"([가-힣]+?)(" + ENDINGS + r")(?=[.!?…~]|[ \t]*(?:\n
 ENDING_TOKEN = "⟨E⟩"
 
 
+# 해시태그를 지운다. 링크드인 글은 해시태그를 다는 게 보통이라 사람 글에도 흔한데,
+# 학습용 사람 글(벨로그)에는 거의 없어서(1% vs 직접 만든 AI 글 73%) 남기면 "해시태그 = AI" 를 배운다.
+# 단어 머리의 # 만 지운다 (C# 같은 표기는 남김). 브라우저에서도 같은 규칙을 쓴다.
+HASHTAG_RE = re.compile(r"(?<!\S)#[^\s#]+")
+
+
 def preprocess(text):
+    text = HASHTAG_RE.sub(" ", text)
     return ENDING_RE.sub(lambda m: m.group(1) + ENDING_TOKEN, text.lower())
+
+
+MANUAL_AI = ROOT / "data" / "raw" / "train_ai_manual.jsonl"
+
+
+def read_jsonl(path):
+    return [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
 
 
 def load(split):
     rows = []
     for label in ("human", "ai"):
-        path = ROOT / "data" / split / f"{label}.jsonl"
-        rows += [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+        rows += read_jsonl(ROOT / "data" / split / f"{label}.jsonl")
+    if split == "train" and MANUAL_AI.exists():
+        from match_format import normalize  # noqa: PLC0415  (학습 글과 같은 문단 형식으로)
+        rows += [{**r, "text": normalize(r["text"])} for r in read_jsonl(MANUAL_AI)]
     return rows
 
 
@@ -53,7 +71,7 @@ def make_model():
             analyzer="char_wb", ngram_range=(1, 4), min_df=2, max_features=50000,
             sublinear_tf=True, preprocessor=preprocess,
         ),
-        LogisticRegression(C=4.0, max_iter=2000),
+        LogisticRegression(C=4.0, max_iter=2000, class_weight="balanced"),
     )
 
 
@@ -103,6 +121,9 @@ def main():
         sub = [r for r in train if r.get("generator") != gen]
         m = make_model().fit(*xy(sub))
         held = [r for r in test if r["label"] == "human" or r.get("generator") == gen]
+        if not any(r["label"] == "ai" for r in held):
+            # 평가 세트에 없는 모델(직접 만든 GPT·Gemini 글)은 학습에서 뺀 그 글로 평가
+            held = [r for r in test if r["label"] == "human"] + [r for r in train if r.get("generator") == gen]
         Xh, yh = xy(held)
         report(f"  {gen} 제외", yh, m.predict_proba(Xh)[:, 1])
 
@@ -118,7 +139,7 @@ def main():
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({
         "type": "char_wb_tfidf_logreg",
-        "preprocess": {"ending_regex": ENDING_RE.pattern, "ending_token": ENDING_TOKEN, "lowercase": True},
+        "preprocess": {"strip_regex": HASHTAG_RE.pattern, "ending_regex": ENDING_RE.pattern, "ending_token": ENDING_TOKEN, "lowercase": True},
         "ngram_range": list(vec.ngram_range),
         "vocab": {t: int(i) for t, i in vec.vocabulary_.items()},
         "idf": [round(float(x), 5) for x in vec.idf_],

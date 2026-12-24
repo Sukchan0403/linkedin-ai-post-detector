@@ -87,8 +87,11 @@ class JsonModel:
         self.vocab, self.idf, self.coef, self.b = m["vocab"], m["idf"], m["coef"], m["intercept"]
         pp = m["preprocess"]
         self.ending_re, self.token, self.lower = re.compile(pp["ending_regex"]), pp["ending_token"], pp["lowercase"]
+        self.strip_re = re.compile(pp["strip_regex"]) if pp.get("strip_regex") else None
 
     def preprocess(self, text):
+        if self.strip_re:
+            text = self.strip_re.sub(" ", text)
         if self.lower:
             text = text.lower()
         return self.ending_re.sub(lambda g: g.group(1) + self.token, text)
