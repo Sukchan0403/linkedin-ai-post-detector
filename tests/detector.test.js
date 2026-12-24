@@ -117,3 +117,60 @@ test('근거는 영향이 큰 순서로 정렬된다', () => {
 });
 
 module.exports = { AI_EN, HUMAN_EN, AI_KO, HUMAN_KO };
+
+// ── 목록 서식 오탐 방지 ─────────────────────────────
+// 실제 오탐 사례의 구조(긴 한국어 본문 + ▪️ 영어 강연 요약)를 본떠 새로 쓴 글
+const KO_TALK_RECAP = `지난주에는 후배들과 오랜만에 저녁 모임을 가졌다. 이번에는 다들 말수가 적었는데 이유는 잘 모르겠다 비가 와서 그런 것 같기도 하고 월요일이라 다들 피곤했던 것 같기도 하다.
+
+주말에는 동네 도서관에서 열린 진로 행사에 발표자로 참석했다. 대략 40명 정도 온 듯 하고 대부분 대학생이었지만 부모님과 같이 온 고등학생도 몇 있었다. 늘 하던 이야기를 조금 바꿔서 했는데 요약해보면:
+
+▪️Get used to not knowing the answer
+▪️Don't race against tools. Learn to use them.
+▪️Follow your own curiosity. No job is safe forever.
+   ▪️Try things and notice what you enjoy.
+▪️Find a problem, build a fix, and show it to people
+▪️Take small jobs seriously. Work and learn.
+▪️Go outside. Join meetups, study groups, and local events.
+
+부모님들께 드린 말씀은:
+
+▪️Don't decide for them.
+▪️Be there when they ask.
+
+쉽지 않은 시기인 듯 하다. 행사를 준비해주신 분들과 와주신 분들께 감사!`;
+
+test('▪️ 목록으로 강연을 요약한 사람 글은 사람 쪽 (오탐 방지)', () => {
+  const r = analyze(KO_TALK_RECAP);
+  assert.equal(r.label, 'human', JSON.stringify(r));
+  const ids = r.reasons.map((x) => x.id);
+  assert.ok(!ids.includes('emoji-bullets'), '단순 글머리 기호는 이모지 목록이 아니다');
+  assert.ok(!ids.includes('short-paragraphs'), '목록 줄은 짧은 줄로 세지 않는다');
+});
+
+test('장식 이모지 목록은 여전히 신호로 잡는다', () => {
+  const r = analyze(`이번 프로젝트에서 팀이 함께 만든 변화를 정리해 보았습니다. 모두 고생 많으셨습니다.\n\n✅ 배포 시간 단축\n🚀 신규 기능 출시\n💡 회의 문화 개선`);
+  assert.ok(r.reasons.some((x) => x.id === 'emoji-bullets'), JSON.stringify(r));
+});
+
+const FORMAT_ONLY = `Notes from the spring release week
+We shipped the new billing page
+Support tickets went down a little
+The search index was rebuilt twice
+Two people joined from the data team
+Next week we start on the mobile app
+✅ Billing, search, and login
+✅ Docs, tests, and alerts
+🚀 Old page → new page
+🚀 Old index → new index
+💡 Slow job → fast job`;
+
+test('서식 신호만으로는 "AI 문체 강함"이 되지 않는다', () => {
+  const r = analyze(FORMAT_ONLY);
+  assert.ok(r.points > 3.95, `상한이 없으면 65점을 넘는 글이어야 한다: ${JSON.stringify(r)}`);
+  assert.equal(r.label, 'mixed', JSON.stringify(r));
+});
+
+test('서식 신호에 상투적 표현이 더해지면 "AI 문체 강함"이 된다', () => {
+  const r = analyze(`${FORMAT_ONLY}\nThis is a game-changer`);
+  assert.equal(r.label, 'ai', JSON.stringify(r));
+});

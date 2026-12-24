@@ -69,7 +69,30 @@
   const CASUAL_EN = /\b(lol|lmao|haha+|tbh|idk|imo|gonna|wanna|kinda|sorta|ugh)\b/gi;
   const CASUAL_KO = /(ㅋㅋ|ㅎㅎ|ㅠㅠ|ㅜㅜ|;;|ㄷㄷ|ㅇㅇ)/g;
 
-  const LINE_START_EMOJI = /^\s*(\p{Extended_Pictographic}|[→➡✔✓✅•▪►▶◆◾🔹🔸👉]|\d️?⃣)/u;
+  // 사람도 흔히 쓰는 단순 글머리 기호와 번호 목록. AI 신호로 보지 않는다.
+  const PLAIN_BULLET = /^\s*([•▪▫◾◽◼◻■□●○◆◇◦‣∙·]\uFE0F?|[-*]\s|\d{1,2}[.)]\s)/u;
+  const LINE_START_EMOJI = /^\s*(\p{Extended_Pictographic}|[→➡✔✓✅►▶🔹🔸👉]|\d\uFE0F?\u20E3)/u;
+
+  function isEmojiBullet(line) {
+    return !PLAIN_BULLET.test(line) && LINE_START_EMOJI.test(line);
+  }
+
+  function isListLine(line) {
+    return PLAIN_BULLET.test(line) || LINE_START_EMOJI.test(line);
+  }
+
+  // 목록·짧은 줄 같은 서식은 사람도 쓴다. 아래 문장 신호가 이만큼은 있어야 "AI 문체 강함"이 된다.
+  const WORDING_RULES = new Set([
+    'stock-phrases',
+    'not-x-but-y',
+    'rhetorical-qa',
+    'engagement-ending',
+    'ko-hedge',
+    'ko-speculative-ending',
+    'link-in-comment',
+    'ko-news-digest',
+  ]);
+  const MIN_WORDING_POINTS = 0.9;
 
   function normalize(raw) {
     return String(raw || '')
@@ -187,20 +210,22 @@
     {
       id: 'short-paragraphs',
       run({ lines }) {
-        if (lines.length < 6) return null;
-        const short = lines.filter((l) => l.length <= 90).length;
-        const ratio = short / lines.length;
+        // 목록은 원래 줄이 짧으므로 빼고 센다
+        const prose = lines.filter((l) => !isListLine(l));
+        if (prose.length < 6) return null;
+        const short = prose.filter((l) => l.length <= 90).length;
+        const ratio = short / prose.length;
         if (ratio < 0.75) return null;
         return {
           points: 1.4,
-          reason: `한두 문장짜리 짧은 줄이 반복됨 (${lines.length}줄 중 ${short}줄)`,
+          reason: `한두 문장짜리 짧은 줄이 반복됨 (${prose.length}줄 중 ${short}줄)`,
         };
       },
     },
     {
       id: 'emoji-bullets',
       run({ lines }) {
-        const n = lines.filter((l) => LINE_START_EMOJI.test(l)).length;
+        const n = lines.filter(isEmojiBullet).length;
         if (n < 3) return null;
         return {
           points: n >= 5 ? 1.8 : 1.3,
@@ -390,16 +415,19 @@
     };
 
     let points = 0;
+    let wordingPoints = 0;
     const reasons = [];
     for (const rule of RULES) {
       const r = rule.run(ctx);
       if (!r) continue;
       points += r.points;
+      if (WORDING_RULES.has(rule.id)) wordingPoints += r.points;
       reasons.push({ id: rule.id, points: Math.round(r.points * 10) / 10, text: r.reason });
     }
     reasons.sort((a, b) => Math.abs(b.points) - Math.abs(a.points));
 
-    const score = toScore(points);
+    let score = toScore(points);
+    if (wordingPoints < MIN_WORDING_POINTS) score = Math.min(score, THRESHOLD_AI - 1);
     return {
       score,
       label: toLabel(score),
