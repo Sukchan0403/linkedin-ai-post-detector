@@ -47,7 +47,9 @@ tests/                 엔진 테스트 (npm test)
 | 40 ~ 64 | 애매함 |
 | 40 미만 | 사람 문체 |
 
-규칙을 추가하려면 `src/detector.js`의 `RULES` 배열에 `{ id, run(ctx) }`를 추가하면 됩니다.
+이모지 목록이나 짧은 줄 같은 서식 신호만으로는 64점을 넘지 않습니다. 상투적 표현 같은 문장 신호가 함께 있어야 "AI 문체 강함"이 됩니다.
+
+규칙을 추가하려면 `src/detector.js`의 `RULES` 배열에 `{ id, run(ctx) }`를 추가하면 됩니다. 문장 신호라면 `WORDING_RULES`에도 id를 넣습니다.
 
 ## LinkedIn 화면 구조가 바뀌면
 
