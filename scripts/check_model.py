@@ -3,6 +3,7 @@
 학습한 모델(models/baseline.json)의 오탐 테스트.
 
 JSON 만으로 점수를 계산한다(브라우저에서 쓸 계산과 같은 방식). 실패하면 종료 코드 1.
+KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않는다(개선 목표로 걸어 둔 항목).
 
     .venv/bin/python scripts/check_model.py
 
@@ -11,6 +12,8 @@ JSON 만으로 점수를 계산한다(브라우저에서 쓸 계산과 같은 �
   2. 알려진 오탐 회귀: 과거에 AI 로 잘못 찍힌 사람 글이 다시 찍히지 않는지
   3. 말투 바꾸기: 사람 반말 글 → 존댓말로 바꿔도 오탐이 늘지 않는지, AI 존댓말 글 → 반말로 바꿔도 잡히는지
   4. 내보내기 검증: JSON 점수 == scikit-learn 모델 점수
+  5. 처음 보는 생성 모델: ChatGPT·Gemini 한국어 글 탐지율 (data/external, prepare_public.py 로 생성)
+     학습 데이터가 Claude 글뿐이라 지금은 실패한다 → KNOWN_FAILING
 """
 import json
 import math
@@ -28,6 +31,16 @@ LIMITS = {
     "ai_recall": 0.95,  # AI 탐지율 하한
     "swapped_human_fpr": 0.02,  # 존댓말로 바꾼 사람 글 오탐률 상한 (말투 편향이 있던 모델은 2.9%)
     "swapped_ai_recall": 0.90,  # 반말로 바꾼 AI 글 탐지율 하한
+    "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
+    "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
+}
+
+# 지금 모델이 통과하지 못하는 것을 알고 걸어 둔 목표. 통과하기 시작하면 여기서 빼서 정식 검사로 만든다.
+KNOWN_FAILING = {"external_post_recall", "external_answer_recall"}
+
+EXTERNAL = {
+    "external_post_recall": ("ChatGPT·Gemini 한국어 게시글", "ko_posts.jsonl"),
+    "external_answer_recall": ("ChatGPT·Gemini 한국어 일반 답변", "ko_answers.jsonl"),
 }
 
 # 존댓말 때문에 AI 로 잘못 찍혔던 사람 글 (2026-12-24 확인). 평가 세트 글이므로 학습에는 넣지 않는다.
@@ -111,12 +124,17 @@ def main():
     flagged = lambda rows, f=lambda t: t: [model.score(f(r["text"])) >= 0.5 for r in rows]  # noqa: E731
     rate = lambda xs: sum(xs) / max(1, len(xs))  # noqa: E731
 
-    results, failures = [], []
+    results, failures, known, fixed = [], [], [], []
 
-    def check(name, value, ok, detail=""):
-        results.append((name, value, ok, detail))
-        if not ok:
-            failures.append(name)
+    def check(name, value, ok, detail="", key=None):
+        if key in KNOWN_FAILING:
+            (fixed if ok else known).append(name)
+            mark = "✔" if ok else "✖ (알려진 실패)"
+        else:
+            if not ok:
+                failures.append(name)
+            mark = "✔" if ok else "✖"
+        results.append((mark, name, value, detail))
 
     hf = rate(flagged(humans))
     check("사람 글 오탐률", f"{hf:.1%}", hf <= LIMITS["human_fpr"], f"상한 {LIMITS['human_fpr']:.0%}")
@@ -149,9 +167,30 @@ def main():
     diff = max(abs(a - model.score(t)) for a, t in zip(sk.predict_proba(sample)[:, 1], sample))
     check("JSON 점수 == scikit-learn 점수", f"최대 차이 {diff:.1e}", diff < 1e-3)
 
-    for name, value, ok, detail in results:
-        print(f"{'✔' if ok else '✖'} {name}: {value}" + (f"  ({detail})" if detail else ""))
-    print(f"\n{len(results) - len(failures)}/{len(results)} 통과")
+    from match_format import normalize  # noqa: PLC0415
+
+    for key, (label, name) in EXTERNAL.items():
+        path = ROOT / "data" / "external" / name
+        if not path.exists():
+            results.append(("–", label, "건너뜀", "collect_public.py → prepare_public.py 를 먼저 실행"))
+            continue
+        rows = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
+        hits = [model.score(normalize(r["text"])) >= 0.5 for r in rows]
+        by_family = {}
+        for r, hit in zip(rows, hits):
+            by_family.setdefault(r.get("family", "?"), []).append(hit)
+        families = ", ".join(f"{f} {rate(v):.0%}/{len(v)}개" for f, v in sorted(by_family.items()))
+        value = rate(hits)
+        check(f"{label} 탐지율 ({len(rows)}개)", f"{value:.1%}", value >= LIMITS[key],
+              f"하한 {LIMITS[key]:.0%} · {families}", key=key)
+
+    for mark, name, value, detail in results:
+        print(f"{mark} {name}: {value}" + (f"  ({detail})" if detail else ""))
+    checked = sum(1 for r in results if r[0] != "–")
+    print(f"\n{checked - len(failures) - len(known)}/{checked} 통과", end="")
+    print(f" · 알려진 실패 {len(known)}개 (종료 코드에 반영 안 함)" if known else "")
+    for name in fixed:
+        print(f"※ '{name}' 이(가) 이제 통과합니다. KNOWN_FAILING 에서 빼서 정식 검사로 바꾸세요.")
     sys.exit(1 if failures else 0)
 
 
