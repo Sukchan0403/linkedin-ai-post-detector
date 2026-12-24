@@ -4,7 +4,8 @@
   "private": true,
   "description": "LinkedIn 피드 글에 AI 문체 점수와 근거를 붙여주는 크롬 확장",
   "scripts": {
-    "test": "node --test"
+    "test": "node --test",
+    "test:model": ".venv/bin/python scripts/check_model.py"
   },
   "license": "MIT"
 }

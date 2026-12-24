@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+"""
+학습한 모델(models/baseline.json)의 오탐 테스트.
+
+JSON 만으로 점수를 계산한다(브라우저에서 쓸 계산과 같은 방식). 실패하면 종료 코드 1.
+
+    .venv/bin/python scripts/check_model.py
+
+검사 항목
+  1. 평가 세트: 사람 글 오탐률, 존댓말 사람 글 오탐률, AI 탐지율
+  2. 알려진 오탐 회귀: 과거에 AI 로 잘못 찍힌 사람 글이 다시 찍히지 않는지
+  3. 말투 바꾸기: 사람 반말 글 → 존댓말로 바꿔도 오탐이 늘지 않는지, AI 존댓말 글 → 반말로 바꿔도 잡히는지
+  4. 내보내기 검증: JSON 점수 == scikit-learn 모델 점수
+"""
+import json
+import math
+import re
+import sys
+from collections import Counter
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+
+LIMITS = {
+    "human_fpr": 0.01,  # 사람 글 오탐률 상한
+    "jondae_human_fpr": 0.02,  # 존댓말 사람 글 오탐률 상한
+    "ai_recall": 0.95,  # AI 탐지율 하한
+    "swapped_human_fpr": 0.02,  # 존댓말로 바꾼 사람 글 오탐률 상한 (말투 편향이 있던 모델은 2.9%)
+    "swapped_ai_recall": 0.90,  # 반말로 바꾼 AI 글 탐지율 하한
+}
+
+# 존댓말 때문에 AI 로 잘못 찍혔던 사람 글 (2026-12-24 확인). 평가 세트 글이므로 학습에는 넣지 않는다.
+KNOWN_FALSE_POSITIVES = [
+    "https://velog.io/@dhmgmhw/%ED%9B%84%EA%B8%B0",
+    "https://velog.io/@idw5780/codeitzzang",
+    "https://velog.io/@juko/SSAFY%EC%97%90-%EC%A7%80%EC%9B%90%ED%95%B4%EC%95%BC%ED%95%98%EB%8A%94-10%EA%B0%80%EC%A7%80-%EC%9D%B4%EC%9C%A0",
+]
+
+HON = ("니다", "세요", "어요", "아요", "해요", "에요", "예요", "죠", "네요", "까요", "군요", "요")
+
+TO_JONDAE = [
+    ("했다", "했습니다"), ("었다", "었습니다"), ("았다", "았습니다"), ("였다", "였습니다"),
+    ("이다", "입니다"), ("한다", "합니다"), ("된다", "됩니다"), ("있다", "있습니다"),
+    ("없다", "없습니다"), ("같다", "같습니다"), ("싶다", "싶습니다"), ("겠다", "겠습니다"),
+]
+TO_BANMAL = [
+    ("했습니다", "했다"), ("었습니다", "었다"), ("았습니다", "았다"), ("였습니다", "였다"),
+    ("입니다", "이다"), ("합니다", "한다"), ("됩니다", "된다"), ("있습니다", "있다"),
+    ("없습니다", "없다"), ("겠습니다", "겠다"), ("습니다", "다"), ("해요", "해"), ("어요", "어"),
+    ("아요", "아"), ("에요", "야"), ("예요", "야"), ("세요", "셔"), ("네요", "네"),
+]
+
+
+def swap_register(text, table):
+    for src, dst in table:
+        text = re.sub(src + r"(?=[.!?…~]|[ \t]*(?:\n|$))", dst, text)
+    return text
+
+
+def register(text):
+    ends = re.findall(r"([가-힣]{1,3})[.!?]+(?:\s|$)", text)
+    if not ends:
+        return "none"
+    return "jondae" if sum(e.endswith(HON) for e in ends) / len(ends) >= 0.5 else "banmal"
+
+
+class JsonModel:
+    """models/baseline.json 으로 scikit-learn TfidfVectorizer(char_wb) + LogisticRegression 을 재현."""
+
+    def __init__(self, path):
+        m = json.loads(Path(path).read_text())
+        self.lo, self.hi = m["ngram_range"]
+        self.vocab, self.idf, self.coef, self.b = m["vocab"], m["idf"], m["coef"], m["intercept"]
+        pp = m["preprocess"]
+        self.ending_re, self.token, self.lower = re.compile(pp["ending_regex"]), pp["ending_token"], pp["lowercase"]
+
+    def preprocess(self, text):
+        if self.lower:
+            text = text.lower()
+        return self.ending_re.sub(lambda g: g.group(1) + self.token, text)
+
+    def ngrams(self, text):
+        # sklearn _char_wb_ngrams 와 동일
+        for w in self.preprocess(text).split():
+            w = " " + w + " "
+            for n in range(self.lo, self.hi + 1):
+                offset = 0
+                yield w[offset : offset + n]
+                while offset + n < len(w):
+                    offset += 1
+                    yield w[offset : offset + n]
+                if offset == 0:
+                    break
+
+    def score(self, text):
+        tf = Counter(self.vocab[g] for g in self.ngrams(text) if g in self.vocab)
+        vec = {i: (1 + math.log(c)) * self.idf[i] for i, c in tf.items()}
+        norm = math.sqrt(sum(v * v for v in vec.values())) or 1.0
+        z = self.b + sum(v / norm * self.coef[i] for i, v in vec.items())
+        return 1 / (1 + math.exp(-z))
+
+
+def main():
+    from train_baseline import load, make_model, xy  # noqa: PLC0415
+
+    model = JsonModel(ROOT / "models" / "baseline.json")
+    test = load("eval")
+    humans = [r for r in test if r["label"] == "human"]
+    ais = [r for r in test if r["label"] == "ai"]
+    flagged = lambda rows, f=lambda t: t: [model.score(f(r["text"])) >= 0.5 for r in rows]  # noqa: E731
+    rate = lambda xs: sum(xs) / max(1, len(xs))  # noqa: E731
+
+    results, failures = [], []
+
+    def check(name, value, ok, detail=""):
+        results.append((name, value, ok, detail))
+        if not ok:
+            failures.append(name)
+
+    hf = rate(flagged(humans))
+    check("사람 글 오탐률", f"{hf:.1%}", hf <= LIMITS["human_fpr"], f"상한 {LIMITS['human_fpr']:.0%}")
+    jh = [r for r in humans if register(r["text"]) == "jondae"]
+    jf = rate(flagged(jh))
+    check(f"존댓말 사람 글 오탐률 ({len(jh)}개)", f"{jf:.1%}", jf <= LIMITS["jondae_human_fpr"], f"상한 {LIMITS['jondae_human_fpr']:.0%}")
+    ar = rate(flagged(ais))
+    check("AI 탐지율", f"{ar:.1%}", ar >= LIMITS["ai_recall"], f"하한 {LIMITS['ai_recall']:.0%}")
+
+    by_url = {r.get("url"): r for r in humans}
+    for url in KNOWN_FALSE_POSITIVES:
+        r = by_url.get(url)
+        if r is None:
+            check(f"회귀: {url[-30:]}", "평가 세트에 없음", False)
+            continue
+        s = model.score(r["text"])
+        check(f"회귀: {r['title'][:24]}", f"{s:.2f}", s < 0.5, "0.5 미만이어야 함")
+
+    bh = [r for r in humans if register(r["text"]) == "banmal"]
+    sf = rate(flagged(bh, lambda t: swap_register(t, TO_JONDAE)))
+    check(f"반말 사람 글 → 존댓말로 바꿔도 오탐 없음 ({len(bh)}개)", f"{sf:.1%}", sf <= LIMITS["swapped_human_fpr"],
+          f"상한 {LIMITS['swapped_human_fpr']:.0%}")
+    ja = [r for r in ais if register(r["text"]) == "jondae"]
+    sr = rate(flagged(ja, lambda t: swap_register(t, TO_BANMAL)))
+    check(f"존댓말 AI 글 → 반말로 바꿔도 탐지 ({len(ja)}개)", f"{sr:.1%}", sr >= LIMITS["swapped_ai_recall"],
+          f"하한 {LIMITS['swapped_ai_recall']:.0%}")
+
+    sk = make_model().fit(*xy(load("train")))
+    sample = [r["text"] for r in test[::20]]
+    diff = max(abs(a - model.score(t)) for a, t in zip(sk.predict_proba(sample)[:, 1], sample))
+    check("JSON 점수 == scikit-learn 점수", f"최대 차이 {diff:.1e}", diff < 1e-3)
+
+    for name, value, ok, detail in results:
+        print(f"{'✔' if ok else '✖'} {name}: {value}" + (f"  ({detail})" if detail else ""))
+    print(f"\n{len(results) - len(failures)}/{len(results)} 통과")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

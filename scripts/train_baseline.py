@@ -10,6 +10,7 @@
     .venv/bin/python scripts/train_baseline.py
 """
 import json
+import re
 from collections import defaultdict
 from pathlib import Path
 
@@ -23,6 +24,20 @@ from sklearn.pipeline import make_pipeline
 ROOT = Path(__file__).resolve().parent.parent
 THRESHOLD = 0.5
 
+# 문장 끝 어미를 하나의 기호로 바꿔 말투(존댓말/반말) 정보를 지운다.
+# 학습 데이터의 사람 글은 반말(~었다), AI 글은 존댓말(~습니다)이 많아서,
+# 지우지 않으면 모델이 "존댓말 = AI" 라는 지름길을 배운다. (브라우저에서도 같은 규칙을 쓴다)
+ENDINGS = (
+    "었습니다|했습니다|습니다|입니다|니다|세요|어요|아요|해요|에요|예요|네요|군요|죠|요|"
+    "었다|했다|이다|었어|했어|거든|는데|다|어|야|지|네"
+)
+ENDING_RE = re.compile(r"([가-힣]+?)(" + ENDINGS + r")(?=[.!?…~]|[ \t]*(?:\n|$))")  # 문장 끝 어미만
+ENDING_TOKEN = "⟨E⟩"
+
+
+def preprocess(text):
+    return ENDING_RE.sub(lambda m: m.group(1) + ENDING_TOKEN, text.lower())
+
 
 def load(split):
     rows = []
@@ -34,7 +49,10 @@ def load(split):
 
 def make_model():
     return make_pipeline(
-        TfidfVectorizer(analyzer="char_wb", ngram_range=(1, 4), min_df=2, max_features=50000, sublinear_tf=True),
+        TfidfVectorizer(
+            analyzer="char_wb", ngram_range=(1, 4), min_df=2, max_features=50000,
+            sublinear_tf=True, preprocessor=preprocess,
+        ),
         LogisticRegression(C=4.0, max_iter=2000),
     )
 
@@ -100,6 +118,7 @@ def main():
     out.parent.mkdir(exist_ok=True)
     out.write_text(json.dumps({
         "type": "char_wb_tfidf_logreg",
+        "preprocess": {"ending_regex": ENDING_RE.pattern, "ending_token": ENDING_TOKEN, "lowercase": True},
         "ngram_range": list(vec.ngram_range),
         "vocab": {t: int(i) for t, i in vec.vocabulary_.items()},
         "idf": [round(float(x), 5) for x in vec.idf_],
