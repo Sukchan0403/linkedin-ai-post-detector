@@ -5,3 +5,4 @@ node_modules/
 # 수집한 원문은 작성자에게 저작권이 있으므로 올리지 않는다
 data/
 __pycache__/
+.venv/

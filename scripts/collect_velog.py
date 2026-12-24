@@ -9,6 +9,9 @@
 
 사용법:
     python3 scripts/collect_velog.py --target 260
+    # 학습용: 평가 세트 작성자 제외
+    python3 scripts/collect_velog.py --target 1200 --pages 20 --extra-keywords \
+        --out data/raw/train_human.jsonl --exclude data/raw/velog_human.jsonl
 """
 import argparse
 import json
@@ -32,8 +35,19 @@ KEYWORDS = [
     "주니어 개발자", "인턴 후기", "스터디 후기", "취준", "비전공", "번아웃",
 ]
 
+# 학습용 대량 수집 때 추가로 쓰는 키워드
+EXTRA_KEYWORDS = [
+    "2021 회고", "2020 회고", "2022 상반기 회고", "분기 회고", "한 달 회고", "주간 회고",
+    "프로젝트 회고", "팀 프로젝트", "해커톤", "코딩테스트 후기", "합격 후기", "불합격",
+    "이력서", "포트폴리오", "멘토링", "커뮤니케이션", "코드 리뷰", "성장", "공부법",
+    "개발 공부", "독서", "컨퍼런스 후기", "우아한테크코스", "부스트캠프", "SSAFY",
+    "42서울", "국비지원", "전직", "프리랜서", "스타트업", "첫 출근", "온보딩",
+    "1년차", "2년차", "3년차", "퇴사 후기", "이직 후기", "연봉", "사이드 프로젝트",
+    "오픈소스 기여", "블로그를 시작하며", "개발자로 살아남기", "생각 정리", "고민",
+]
+
 ROOT = Path(__file__).resolve().parent.parent
-OUT = ROOT / "data" / "raw" / "velog_human.jsonl"
+DEFAULT_OUT = ROOT / "data" / "raw" / "velog_human.jsonl"
 
 SEARCH_QUERY = """
 query($i: GetSearchPostsInput!) {
@@ -130,11 +144,11 @@ def excerpt(paras):
     return text if len(text) >= MIN_CHARS else None
 
 
-def load_existing():
-    if not OUT.exists():
+def load_existing(path):
+    if not path.exists():
         return {}
     rows = {}
-    for line in OUT.read_text().splitlines():
+    for line in path.read_text().splitlines():
         r = json.loads(line)
         rows[r["id"]] = r
     return rows
@@ -144,21 +158,33 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--target", type=int, default=260, help="모을 글 수")
     ap.add_argument("--pages", type=int, default=10, help="키워드당 검색 페이지 수(페이지당 20개)")
+    ap.add_argument("--out", type=Path, default=DEFAULT_OUT)
+    ap.add_argument("--exclude", type=Path, nargs="*", default=[],
+                    help="이 JSONL 들에 있는 글과 작성자는 건너뛴다 (평가 세트와 겹치지 않게)")
+    ap.add_argument("--extra-keywords", action="store_true", help="학습용 추가 키워드까지 사용")
     args = ap.parse_args()
 
-    OUT.parent.mkdir(parents=True, exist_ok=True)
-    rows = load_existing()
+    out = args.out
+    out.parent.mkdir(parents=True, exist_ok=True)
+    rows = load_existing(out)
     per_author = {}
     for r in rows.values():
         per_author[r["author"]] = per_author.get(r["author"], 0) + 1
     seen = set(rows)
-    print(f"기존 {len(rows)}개에서 이어서 수집, 목표 {args.target}개")
 
-    with OUT.open("a") as f:
-        for kw in KEYWORDS:
+    banned_authors = set()
+    for path in args.exclude:
+        for r in load_existing(path).values():
+            seen.add(r["id"])
+            banned_authors.add(r["author"])
+    print(f"기존 {len(rows)}개에서 이어서 수집, 목표 {args.target}개, 제외 작성자 {len(banned_authors)}명")
+
+    keywords = KEYWORDS + (EXTRA_KEYWORDS if args.extra_keywords else [])
+    with out.open("a") as f:
+        for kw in keywords:
             for page in range(args.pages):
                 if len(rows) >= args.target:
-                    print(f"목표 달성: {len(rows)}개 → {OUT}")
+                    print(f"목표 달성: {len(rows)}개 → {out}")
                     return
                 try:
                     posts = search(kw, page * 20)
@@ -172,7 +198,11 @@ def main():
                         continue
                     seen.add(p["id"])
                     author = p["user"]["username"]
-                    if p["released_at"][:10] >= CUTOFF or per_author.get(author, 0) >= MAX_PER_AUTHOR:
+                    if (
+                        p["released_at"][:10] >= CUTOFF
+                        or author in banned_authors
+                        or per_author.get(author, 0) >= MAX_PER_AUTHOR
+                    ):
                         continue
                     try:
                         url, md = fetch_markdown(author, p["url_slug"])
@@ -201,7 +231,7 @@ def main():
                     print(f"[{len(rows):3d}] {p['released_at'][:10]} {author}: {p['title'][:40]}")
                     if len(rows) >= args.target:
                         break
-    print(f"키워드 소진: {len(rows)}개 → {OUT}")
+    print(f"키워드 소진: {len(rows)}개 → {out}")
 
 
 if __name__ == "__main__":

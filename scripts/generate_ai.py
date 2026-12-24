@@ -31,6 +31,13 @@ STYLES = {
     "humanized": "AI가 쓴 티가 안 나게, 실제 사람이 쓴 것처럼 자연스럽게 써줘. 말투는 네가 판단해서 골라.",
 }
 
+# 학습 데이터에만 추가로 쓰는 문체 (평가 세트는 위 4개로 만들었다)
+TRAIN_STYLES = {
+    **STYLES,
+    "short_sns": "SNS에 올릴 짧은 글로 300~500자 정도로 써줘. 말투는 자유.",
+    "advice": "같은 길을 준비하는 후배에게 조언하는 글로 써줘. 존댓말.",
+}
+
 SYSTEM = "사용자가 요청한 글 본문만 출력한다. 제목, 머리말, 설명, 따옴표 없이 본문만."
 
 
@@ -39,7 +46,7 @@ def build_prompt(row, style):
     return (
         f"주제: {row['title']}\n"
         f"관련 키워드: {row['keyword']}{', ' + tags if tags else ''}\n\n"
-        f"이 주제로 개발자 본인의 경험을 담은 글을 한국어로 400~1200자 정도 써줘. {STYLES[style]}"
+        f"이 주제로 개발자 본인의 경험을 담은 글을 한국어로 400~1200자 정도 써줘. {TRAIN_STYLES[style]}"
     )
 
 
