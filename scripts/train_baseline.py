@@ -68,7 +68,7 @@ def load(split):
 def make_model():
     return make_pipeline(
         TfidfVectorizer(
-            analyzer="char_wb", ngram_range=(1, 4), min_df=2, max_features=50000,
+            analyzer="char_wb", ngram_range=(1, 4), min_df=2, max_features=10000,  # 50000 과 성능 같고 크기 1/5 (확장에 넣을 용량)
             sublinear_tf=True, preprocessor=preprocess,
         ),
         LogisticRegression(C=4.0, max_iter=2000, class_weight="balanced"),

@@ -30,11 +30,13 @@ LinkedIn 피드의 글마다 **AI 문체 점수와 그 근거**를 붙여주는 
 ```
 manifest.json          크롬 확장 설정 (MV3)
 src/detector.js        판별 엔진: 규칙 → 점수(0~100) + 근거
+src/model.js           학습 모델 점수 계산기 (아직 확장에 연결 안 함)
 src/content.js         LinkedIn 피드에 배지를 붙이는 스크립트
 src/content.css        배지 스타일
 popup/                 통계 팝업
 playground/            글 붙여넣기 테스트 페이지
 tests/                 엔진 테스트 (npm test)
+scripts/               데이터 수집·학습·평가 (아래 "학습 모델" 참고)
 ```
 
 ## 판별 방식
@@ -60,6 +62,25 @@ LinkedIn은 DOM 구조를 자주 바꿉니다. 배지가 안 붙으면 `src/cont
 ```bash
 npm test
 ```
+
+## 학습 모델 (실험 중)
+
+규칙 엔진과 별개로 글자 n-gram + 로지스틱 회귀 모델을 학습하고 있습니다. 아직 확장에는 연결하지 않았습니다.
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install scikit-learn numpy
+.venv/bin/python scripts/train_baseline.py   # → models/baseline.json
+npm run test:model                           # 오탐 테스트
+```
+
+- 학습 데이터: 벨로그 사람 글(2022-11 이전), Claude 생성 글, ChatGPT·Gemini 웹에서 직접 만든 글
+  (`scripts/make_manual_prompts.py` → `scripts/import_manual.py`). 원문은 `data/`에만 두고 레포에 올리지 않습니다.
+- 지름길 차단: 문장 끝 어미(존댓말/반말)와 해시태그는 점수 계산 전에 지웁니다. 직접 만든 글은 맨 위 제목 줄을 지우고 가져옵니다.
+- 오탐 테스트(`scripts/check_model.py`): 사람 글 오탐률, 말투를 바꾼 글, 기호를 정리한 글, 브라우저 계산(`src/model.js`)과의 점수 일치,
+  처음 보는 ChatGPT·Gemini 글 탐지율(개선 목표로 걸어 둔 알려진 실패)
+
+현재 한계: 개발 주제 글로만 학습해서, 영화 감상문·수필처럼 주제가 다른 AI 글은 10% 안팎만 잡습니다.
+실제 한국어 LinkedIn 사람 글로 오탐 확인을 하기 전까지는 확장에 넣지 않습니다.
 
 ## 한계
 

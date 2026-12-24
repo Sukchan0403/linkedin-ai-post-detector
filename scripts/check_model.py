@@ -11,12 +11,15 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
   1. 평가 세트: 사람 글 오탐률, 존댓말 사람 글 오탐률, AI 탐지율
   2. 알려진 오탐 회귀: 과거에 AI 로 잘못 찍힌 사람 글이 다시 찍히지 않는지
   3. 말투 바꾸기: 사람 반말 글 → 존댓말로 바꿔도 오탐이 늘지 않는지, AI 존댓말 글 → 반말로 바꿔도 잡히는지
-  4. 내보내기 검증: JSON 점수 == scikit-learn 모델 점수
+  4. 내보내기 검증: JSON 점수 == scikit-learn 모델 점수, 브라우저 JS(src/model.js) 점수 == JSON 점수
+  4-1. 기호 정리: 벨로그식 기호(.., ~, -, 괄호)를 정리한 사람 글도 오탐이 늘지 않는지
+       (모델이 "사람 = 이런 기호" 를 단서로 쓰지 않는지)
   5. 처음 보는 생성 모델: ChatGPT·Gemini 한국어 글 탐지율 (data/external, prepare_public.py 로 생성)
      학습 데이터가 Claude 글뿐이라 지금은 실패한다 → KNOWN_FAILING
 """
 import json
 import math
+import subprocess
 import re
 import sys
 from collections import Counter
@@ -31,6 +34,7 @@ LIMITS = {
     "ai_recall": 0.95,  # AI 탐지율 하한
     "swapped_human_fpr": 0.02,  # 존댓말로 바꾼 사람 글 오탐률 상한 (말투 편향이 있던 모델은 2.9%)
     "swapped_ai_recall": 0.90,  # 반말로 바꾼 AI 글 탐지율 하한
+    "tidied_human_fpr": 0.02,  # 기호 정리한 사람 글 오탐률 상한 (2026-12-24 모델 1.0%)
     "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
     "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
 }
@@ -50,6 +54,13 @@ KNOWN_FALSE_POSITIVES = [
     "https://velog.io/@juko/SSAFY%EC%97%90-%EC%A7%80%EC%9B%90%ED%95%B4%EC%95%BC%ED%95%98%EB%8A%94-10%EA%B0%80%EC%A7%80-%EC%9D%B4%EC%9C%A0",
 ]
 
+JS_SCORE = """
+const fs = require('fs');
+const m = require(process.cwd() + '/src/model.js').create(JSON.parse(fs.readFileSync(process.argv[1], 'utf8')));
+const texts = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(texts.map(m.score)));
+"""
+
 HON = ("니다", "세요", "어요", "아요", "해요", "에요", "예요", "죠", "네요", "까요", "군요", "요")
 
 TO_JONDAE = [
@@ -63,6 +74,15 @@ TO_BANMAL = [
     ("없습니다", "없다"), ("겠습니다", "겠다"), ("습니다", "다"), ("해요", "해"), ("어요", "어"),
     ("아요", "아"), ("에요", "야"), ("예요", "야"), ("세요", "셔"), ("네요", "네"),
 ]
+
+
+def tidy_symbols(text):
+    """벨로그 글에 흔한 기호를 정리한다: 말줄임·물결 → 마침표, 목록·문장 안 하이픈, 짧은 괄호 덧말 제거."""
+    text = re.sub(r"\.{2,}|…|~+", ".", text)
+    text = re.sub(r"(?m)^\s*[-*•]\s+", "", text)
+    text = re.sub(r"\s+-\s+", ", ", text)
+    text = re.sub(r"\s*\([^()\n]{0,40}\)", "", text)
+    return re.sub(r"[ \t]{2,}", " ", text)
 
 
 def swap_register(text, table):
@@ -165,10 +185,28 @@ def main():
     check(f"존댓말 AI 글 → 반말로 바꿔도 탐지 ({len(ja)}개)", f"{sr:.1%}", sr >= LIMITS["swapped_ai_recall"],
           f"하한 {LIMITS['swapped_ai_recall']:.0%}")
 
+    tf = rate(flagged(humans, tidy_symbols))
+    check("기호(.., ~, -, 괄호) 정리한 사람 글 오탐률", f"{tf:.1%}", tf <= LIMITS["tidied_human_fpr"],
+          f"상한 {LIMITS['tidied_human_fpr']:.0%}")
+
     sk = make_model().fit(*xy(load("train")))
     sample = [r["text"] for r in test[::20]]
     diff = max(abs(a - model.score(t)) for a, t in zip(sk.predict_proba(sample)[:, 1], sample))
     check("JSON 점수 == scikit-learn 점수", f"최대 차이 {diff:.1e}", diff < 1e-3)
+
+    # 브라우저 계산(src/model.js)도 같은 점수를 내는지. 이모지·해시태그·C#·줄바꿈이 든 글도 함께 본다.
+    extra = ["C#으로 만든 사이드 프로젝트 회고입니다 🚀\n\n정말 많이 배웠어요!!\n#개발자 #회고",
+             "오늘은 짧게.. 배포하다 터졌다 ㅋㅋ\r\n내일 다시 해야지~", "👍🏻 좋은 글 감사합니다\u2028다음 편도 기대돼요"]
+    texts = [r["text"] for r in test[::10]] + extra
+    js = subprocess.run(
+        ["node", "-e", JS_SCORE, str(ROOT / "models" / "baseline.json")],
+        input=json.dumps(texts), capture_output=True, text=True, check=False, cwd=ROOT,
+    )
+    if js.returncode != 0:
+        check("JS 점수 == JSON 점수", "node 실행 실패", False, js.stderr.strip()[-200:])
+    else:
+        jdiff = max(abs(a - model.score(t)) for a, t in zip(json.loads(js.stdout), texts))
+        check(f"JS 점수 == JSON 점수 ({len(texts)}개)", f"최대 차이 {jdiff:.1e}", jdiff < 1e-6)
 
     from match_format import normalize  # noqa: PLC0415
 
