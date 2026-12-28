@@ -22,3 +22,15 @@ test('영어 글과 모델이 없는 경우는 규칙으로 정한다', () => {
 test('모델이 배우지 않은 짧은 한국어 글은 판단하지 않는다', () => {
   assert.equal(judge(KO.slice(0, 120), fake(1)).label, 'short');
 });
+
+test('의심한 글에서 점수를 올린 문장을 보여준다', () => {
+  const { create } = require('../src/model.js');
+  const m = create({ preprocess: { ending_regex: '(?!)', ending_token: '', lowercase: true, strip_regex: '(?<!\\S)#\\S+' }, ngram_range: [1, 3],
+    vocab: { 결론: 0, 배포: 1, 헤: 2 }, idf: [1.5, 1.2, 1.1], coef: [9, -1, -0.5], intercept: -2 });
+  const text = `${KO}\n이번 결론은 꽤 분명합니다! #결론 ${KO}`;
+  const sum = m.explain(text).reduce((a, s) => a + s.value, -2);
+  assert.ok(Math.abs(1 / (1 + Math.exp(-sum)) - m.score(text)) < 1e-12);
+  const r = judge(text, m, 0);
+  assert.deepEqual(r.sentences, ['이번 결론은 꽤 분명합니다!']);
+  assert.deepEqual(judge(text, m, 1.1).sentences, []);
+});

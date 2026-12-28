@@ -7,7 +7,7 @@ LinkedIn 피드의 글마다 **AI 문체가 의심되는지와 참고할 특징*
 ## 기능
 
 - 피드 글 위에 `🤖 AI 문체 의심` 또는 `🤖 뚜렷한 흔적 없음` 배지를 표시합니다.
-- 배지를 누르면 참고할 문체 특징이 보입니다. 예: 상투적 표현, "X가 아니라 Y다" 구조, 이모지 목록, 댓글 유도 질문 등
+- 배지를 누르면 모델 점수를 가장 많이 올린 문장과 참고할 문체 특징이 보입니다. 예: 상투적 표현, "X가 아니라 Y다" 구조, 이모지 목록, 댓글 유도 질문 등
 - 사람 글의 신호(구어체, ㅋㅋ, 소문자 i 등)는 점수를 깎습니다.
 - 영어와 한국어 글을 지원합니다.
 - 팝업에서 "내 피드의 AI 글 비율" 통계를 볼 수 있습니다.
@@ -32,6 +32,7 @@ manifest.json          크롬 확장 설정 (MV3)
 src/detector.js        판별 엔진: 규칙 → 점수(0~100) + 근거
 src/model.js           학습 모델 점수 계산기 (sklearn 과 같은 계산)
 src/judge.js           최종 판단: 한국어는 모델, 그 외는 규칙
+src/postdate.js        글 번호에서 올린 시각을 읽음 (옛날 글 오탐 세기)
 src/background.js      모델 파일을 읽어 content.js 에 전달
 src/content.js         LinkedIn 피드에 배지를 붙이는 스크립트
 src/content.css        배지 스타일
@@ -90,6 +91,14 @@ npm run test:model                           # 오탐 테스트
 ```bash
 .venv/bin/python scripts/train_wide.py                     # → models/wide.json
 .venv/bin/python scripts/check_model.py models/wide.json
+```
+
+한국어 LinkedIn 글의 오탐률은 확장을 켠 채 2022년 11월 이전 글을 보면 팝업에 나옵니다. ChatGPT가 나오기 전 글이라 여기서 뜬 의심은 오탐으로 봅니다.
+
+설문으로 받은 글이 있으면 확장과 같은 판단으로 오탐률·탐지율을 잽니다. 받은 글은 시험용으로만 쓰고 학습에 넣지 않습니다.
+
+```bash
+python3 scripts/check_survey.py 응답.csv
 ```
 
 추가한 두 데이터에는 이용 허가 조건이 적혀 있지 않아, 확인하기 전까지 원문과 `wide.json`은 배포하지 않습니다.

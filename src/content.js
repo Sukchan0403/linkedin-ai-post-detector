@@ -45,18 +45,19 @@
 
   const MAX_STORED = 3000;
   const state = new WeakMap(); // text element → { id, text, badge }
-  const stats = { selectorHits: 0, fallbackHits: 0, badges: 0, lastScan: null };
+  const stats = { selectorHits: 0, fallbackHits: 0, badges: 0, analyzed: 0, dated: 0, lastScan: null };
   let enabled = true;
   let ready = false; // 모델을 불러오기 전에는 배지를 붙이지 않는다
   let model = null;
   let threshold = 0.5;
   let pendingResults = {};
+  let replacedIds = new Set(); // "더보기"로 늘어나기 전의 결과. 같은 글을 두 번 세지 않게 지운다
   let flushTimer = null;
 
   // ── 저장 ─────────────────────────────────────────────
 
-  function saveResult(id, result) {
-    pendingResults[id] = { label: result.label, engine: result.engine, modelScore: result.modelScore, at: Date.now() };
+  function saveResult(id, result, postedAt) {
+    pendingResults[id] = { label: result.label, engine: result.engine, modelScore: result.modelScore, postedAt, at: Date.now() };
     clearTimeout(flushTimer);
     flushTimer = setTimeout(flushResults, 1000);
   }
@@ -68,8 +69,11 @@
 
   const flushResults = () => withStorageLock(async () => {
     const batch = pendingResults;
+    const replaced = replacedIds;
     pendingResults = {};
+    replacedIds = new Set();
     const { results = {} } = await chrome.storage.local.get('results');
+    replaced.forEach((id) => delete results[id]);
     Object.assign(results, batch);
     const ids = Object.keys(results);
     if (ids.length > MAX_STORED) {
@@ -107,6 +111,32 @@
     return `text:${h}`;
   }
 
+  // 본문 바로 위에 적힌 "4년 •" 같은 표시를 찾는다. 위로 올라가다 앞 글이 나오면 멈춘다.
+  function shownTime(textEl, textEls) {
+    for (let box = textEl.parentElement, i = 0; box && box !== document.body && i < 15; box = box.parentElement, i++) {
+      const isBefore = (n) => Boolean(textEl.compareDocumentPosition(n) & Node.DOCUMENT_POSITION_PRECEDING);
+      if (textEls.some((t) => t !== textEl && box.contains(t) && isBefore(t))) return null;
+      const walker = document.createTreeWalker(box, NodeFilter.SHOW_TEXT);
+      let found = null;
+      for (let n = walker.nextNode(); n && isBefore(n); n = walker.nextNode()) {
+        if (n.parentElement.closest('.aipd')) continue;
+        found = globalThis.AIPostDate.ageToTime(n.data) ?? found; // 본문에 가장 가까운 것
+      }
+      if (found !== null) return found;
+    }
+    return null;
+  }
+
+  // 올린 시각. 글 번호 → 화면의 날짜 표시 → 상자 안 링크 순서로 찾는다.
+  function postTime(post, id, textEl, textEls) {
+    const own = globalThis.AIPostDate.postedAt(id);
+    if (own !== null) return own;
+    const shown = shownTime(textEl, textEls);
+    if (shown !== null) return shown;
+    const links = [...post.querySelectorAll('a[href]')].filter((a) => !a.closest('.aipd')).map((a) => a.getAttribute('href'));
+    return globalThis.AIPostDate.postedAt([post.getAttribute('componentkey'), ...links].join(' '));
+  }
+
   function isNestedPost(el) {
     return Boolean(el.parentElement && el.parentElement.closest(POST_SELECTORS));
   }
@@ -137,6 +167,13 @@
       ? (result.label === 'ai' ? '학습 모델이 보기에 AI가 쓴 글과 비슷합니다.' : '학습 모델이 뚜렷한 AI 흔적을 찾지 못했습니다.')
       : (result.label === 'ai' ? 'AI 글에 흔한 문체 패턴이 많습니다.' : 'AI 글에 흔한 문체 패턴이 적습니다.');
     panel.append(el('p', 'aipd__verdict', verdict));
+
+    if (result.sentences && result.sentences.length) {
+      panel.append(el('p', 'aipd__sub', '모델 점수를 가장 많이 올린 문장'));
+      for (const s of result.sentences) {
+        panel.append(el('p', 'aipd__quote', s.length > 120 ? `“${s.slice(0, 120)}…”` : `“${s}”`));
+      }
+    }
 
     if (result.reasons.length) {
       if (result.engine === 'model') panel.append(el('p', 'aipd__sub', '참고할 문체 특징 (판단에는 쓰지 않음)'));
@@ -227,7 +264,7 @@
     return targets;
   }
 
-  function processPost(textEl, post) {
+  function processPost(textEl, post, textEls) {
     // 본문 대상이 더 큰 요소로 바뀌면 전에 붙인 배지가 안에 남는다. 배지 글자가 분석에 섞이지 않게 지운다.
     textEl.querySelectorAll('.aipd').forEach((b) => b.remove());
     const text = textEl.innerText || '';
@@ -246,12 +283,25 @@
     renderBadge(badge, id, text, result);
     state.set(textEl, { id, text, badge });
 
-    if (result.label !== 'short') saveResult(id, result);
+    // "…더보기" 꼬리를 뺀 앞부분이 같으면 같은 글이 펼쳐진 것이다
+    if (prev && prev.id !== id && text.startsWith(prev.text.slice(0, -15).trimEnd())) {
+      delete pendingResults[prev.id];
+      replacedIds.add(prev.id);
+    }
+    if (result.label === 'short') return;
+    const at = postTime(post, id, textEl, textEls);
+    if (!prev || prev.id !== id) {
+      stats.analyzed++;
+      if (at !== null) stats.dated++;
+    }
+    saveResult(id, result, at);
   }
 
   function scan() {
     if (!enabled || !ready) return;
-    findTargets().forEach((post, textEl) => processPost(textEl, post));
+    const targets = findTargets();
+    const textEls = [...targets.keys()];
+    targets.forEach((post, textEl) => processPost(textEl, post, textEls));
     stats.badges = document.querySelectorAll('.aipd').length;
     stats.lastScan = Date.now();
   }

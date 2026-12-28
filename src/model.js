@@ -44,7 +44,8 @@
       }
     }
 
-    function score(text) {
+    // n-gram 마다 점수에 더한 값. weights: n-gram 번호 → 한 번 나올 때의 값
+    function weigh(text) {
       const tf = new Map();
       for (const g of ngrams(text)) {
         const i = vocab[g];
@@ -59,11 +60,30 @@
       }
       norm = Math.sqrt(norm) || 1;
       let z = intercept;
-      for (const [i, v] of vec) z += (v / norm) * coef[i];
-      return 1 / (1 + Math.exp(-z));
+      const weights = new Map();
+      for (const [i, v] of vec) {
+        const value = (v / norm) * coef[i];
+        z += value;
+        weights.set(i, value / tf.get(i));
+      }
+      return { z, weights };
     }
 
-    return { score, preprocess };
+    function score(text) {
+      return 1 / (1 + Math.exp(-weigh(text).z));
+    }
+
+    // 문장마다 점수를 얼마나 올렸는지(+는 AI 쪽). 모두 더하고 intercept 를 더하면 전체 점수가 된다.
+    function explain(text) {
+      const { weights } = weigh(text);
+      return text.split(/(?<=[.!?…])\s+|\n+/).filter((s) => s.trim()).map((s) => {
+        let value = 0;
+        for (const g of ngrams(s)) value += weights.get(vocab[g]) || 0;
+        return { text: s.trim(), value };
+      });
+    }
+
+    return { score, explain, preprocess };
   }
 
   return { create };

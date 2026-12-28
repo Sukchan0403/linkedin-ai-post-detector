@@ -77,3 +77,5 @@ footer button:hover { background: #f0f2f5; }
 footer .danger { color: #b42318; }
 
 .note { margin: 10px 0 0; font-size: 11px; color: #8a94a1; text-align: center; }
+
+.old { margin: 10px 0; padding: 8px 10px; border-radius: 6px; background: #eef1f4; font-size: 12px; }
