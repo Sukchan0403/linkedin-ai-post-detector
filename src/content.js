@@ -49,7 +49,7 @@
   let enabled = true;
   let ready = false; // 모델을 불러오기 전에는 배지를 붙이지 않는다
   let model = null;
-  let threshold = 0.5;
+  let threshold = 0.6;
   let pendingResults = {};
   let replacedIds = new Set(); // "더보기"로 늘어나기 전의 결과. 같은 글을 두 번 세지 않게 지운다
   let flushTimer = null;
@@ -335,7 +335,7 @@
       const data = await chrome.runtime.sendMessage({ type: 'aipd:model' });
       if (!data) return;
       model = globalThis.AIPostModel.create(data);
-      threshold = data.threshold ?? 0.5;
+      threshold = data.threshold ?? 0.6;
     } catch (e) {
       console.warn('[AI Post Detector] 모델을 불러오지 못해 규칙만 씁니다', e);
     }
