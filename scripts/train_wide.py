@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""
+넓힌 데이터로 다시 학습하는 모델. train_baseline.py 와 같은 구조이고 데이터와 기준점만 다르다.
+
+- 학습: 벨로그 사람 글 + Claude 글 + 직접 만든 ChatGPT·Gemini 글 (train_baseline 과 같음)
+        + KatFish 에세이(학생 글, GPT-4o·Solar·Qwen·Llama 글) + 네이버 블로그 사람 글
+- 일반 답변(ko_answers)은 넣지 않는다. 넣으면 "격식 있게 설명하는 글 = AI" 를 배워
+  사람이 쓴 논문 초록의 70% 를 AI 로 찍었다 (2026-12-28 실험).
+- 주제·묶음 단위로 20% 를 학습에서 빼고 마지막 시험에만 쓴다
+- 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값. JSON 의 threshold 로 저장한다
+
+KatFish 와 블로그 데이터에는 이용 허가 조건이 적혀 있지 않다. 원문과 이 모델 파일은 배포하지 않는다.
+
+    .venv/bin/python scripts/train_wide.py                      # → models/wide.json
+    .venv/bin/python scripts/check_model.py models/wide.json    # 오탐 테스트
+"""
+import hashlib
+import json
+import re
+import sys
+import urllib.request
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numpy as np
+from sklearn.metrics import roc_auc_score
+from sklearn.model_selection import GroupKFold
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "scripts"))
+from match_format import normalize  # noqa: E402
+from train_baseline import ENDING_RE, ENDING_TOKEN, HASHTAG_RE, make_model, xy  # noqa: E402
+
+RAW = ROOT / "data" / "raw"
+ESSAY = RAW / "katfish_essay.jsonl"
+BLOG = RAW / "naver_blog.jsonl"
+KATFISH = "https://raw.githubusercontent.com/Shinwoo-Park/katfishnet/HEAD/katfish_dataset/essay.jsonl"
+BLOG_ROWS = ("https://datasets-server.huggingface.co/rows?dataset=minpeter%2Fgeulgyeol-blog-korean"
+             "&config=default&split=train&offset={}&length=100")
+BLOG_OFFSETS = [1000, 180000, 350000, 520000, 700000, 880000, 1050000, 1230000, 1400000, 1600000]
+
+MIN_CHARS, MAX_CHARS = 150, 700  # AI 에세이가 사람 에세이보다 길어서, 길이가 단서가 되지 않게 자른다
+HUMAN_FPR = 0.01
+
+
+def read(path):
+    # 본문에 유니코드 줄바꿈이 있어서 splitlines() 를 쓰면 안 된다
+    return [json.loads(l) for l in path.read_text(encoding="utf-8").split("\n") if l.strip()]
+
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=40) as r:
+        return r.read().decode("utf-8")
+
+
+def fetch_missing():
+    if not ESSAY.exists():
+        ESSAY.write_text(get(KATFISH), encoding="utf-8")
+    if not BLOG.exists():
+        with ThreadPoolExecutor(5) as pool:
+            pages = list(pool.map(lambda o: json.loads(get(BLOG_ROWS.format(o)))["rows"], BLOG_OFFSETS))
+        rows = [{"id": f"blog-{x['row_idx']}", "label": "human", "source": "geulgyeol-blog", "text": x["row"]["text"].strip()}
+                for page in pages for x in page]
+        rows = [r for r in rows if len(r["text"]) < 3000 and len(re.findall("[가-힣]", r["text"])) / max(1, len(r["text"])) > 0.4]
+        BLOG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+
+def row(kind, label, group, text):
+    text = normalize(text)
+    return {"kind": kind, "label": label, "group": group, "full": text, "text": text[:MAX_CHARS]}
+
+
+def load_wide():
+    fetch_missing()
+    rows = []
+    for name in ("human", "ai"):
+        for r in read(ROOT / "data" / "train" / f"{name}.jsonl"):
+            rows.append(row("velog", r["label"], "v:" + (r.get("topic_of") or r["id"]), r["text"]))
+    for r in read(RAW / "train_ai_manual.jsonl"):
+        rows.append(row("manual", "ai", "v:" + r["topic_of"], r["text"]))
+    for r in read(ESSAY):
+        rows.append(row("essay", "ai" if r["label"] else "human", "e:" + r["topic"], r["text"]))
+    for r in read(BLOG):  # 이어진 글은 같은 블로그일 수 있어 10개씩 묶는다
+        rows.append(row("blog", "human", f"b:{int(r['id'].split('-')[1]) // 10}", r["text"]))
+    rows = [r for r in rows if len(r["text"]) >= MIN_CHARS]
+    # 종류마다 묶음의 20% 를 시험용으로 뺀다 (해시 순서라 다시 돌려도 같다)
+    held = set()
+    for prefix in "veb":
+        groups = sorted({r["group"] for r in rows if r["group"][0] == prefix}, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
+        held.update(groups[: max(1, round(len(groups) * 0.2))])
+    return [r for r in rows if r["group"] not in held], [r for r in rows if r["group"] in held]
+
+
+def main():
+    train, test = load_wide()
+    print("학습", dict(Counter((r["kind"], r["label"]) for r in train)))
+    X, y = xy(train)
+    groups = np.array([r["group"] for r in train])
+
+    oof = np.zeros(len(y))
+    for tr, va in GroupKFold(5).split(X, y, groups):
+        oof[va] = make_model().fit([X[i] for i in tr], y[tr]).predict_proba([X[i] for i in va])[:, 1]
+    threshold = round(float(np.quantile(oof[y == 0], 1 - HUMAN_FPR)), 3)
+    print(f"교차검증 AUC {roc_auc_score(y, oof):.3f} · 기준점 {threshold} · AI 탐지율 {np.mean(oof[y == 1] >= threshold):.1%}")
+
+    model = make_model().fit(X, y)
+    print("\n시험용으로 뺀 글 (기준점을 넘은 비율)")
+    for kind, label in sorted({(r["kind"], r["label"]) for r in test}):
+        rows = [r for r in test if (r["kind"], r["label"]) == (kind, label)]
+        cut, full = (np.mean(model.predict_proba([r[k] for r in rows])[:, 1] >= threshold) for k in ("text", "full"))
+        print(f"  {kind:7s}{label:6s}{len(rows):4d}개  700자까지 {cut:6.1%} · 전체 글 {full:6.1%}")
+
+    vec, clf = model.named_steps["tfidfvectorizer"], model.named_steps["logisticregression"]
+    out = ROOT / "models" / "wide.json"
+    out.parent.mkdir(exist_ok=True)
+    out.write_text(json.dumps({
+        "type": "char_wb_tfidf_logreg",
+        "threshold": threshold,
+        "preprocess": {"strip_regex": HASHTAG_RE.pattern, "ending_regex": ENDING_RE.pattern, "ending_token": ENDING_TOKEN, "lowercase": True},
+        "ngram_range": list(vec.ngram_range),
+        "vocab": {t: int(i) for t, i in vec.vocabulary_.items()},
+        "idf": [round(float(x), 5) for x in vec.idf_],
+        "coef": [round(float(x), 5) for x in clf.coef_[0]],
+        "intercept": float(clf.intercept_[0]),
+    }, ensure_ascii=False))
+    print(f"\n모델 저장: {out.relative_to(ROOT)} ({out.stat().st_size / 1024:.0f} KB)")
+
+
+if __name__ == "__main__":
+    main()
