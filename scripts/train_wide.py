@@ -7,7 +7,8 @@
 - 일반 답변(ko_answers)은 넣지 않는다. 넣으면 "격식 있게 설명하는 글 = AI" 를 배워
   사람이 쓴 논문 초록의 70% 를 AI 로 찍었다 (2026-12-28 실험).
 - 주제·묶음 단위로 20% 를 학습에서 빼고 마지막 시험에만 쓴다
-- 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값. JSON 의 threshold 로 저장한다
+- 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값, 단 MIN_THRESHOLD(0.6) 아래로는 내리지 않는다.
+  JSON 의 threshold 로 저장한다
 
 KatFish 와 블로그 데이터에는 이용 허가 조건이 적혀 있지 않다. 원문과 이 모델 파일은 배포하지 않는다.
 
@@ -42,6 +43,10 @@ BLOG_OFFSETS = [1000, 180000, 350000, 520000, 700000, 880000, 1050000, 1230000, 
 
 MIN_CHARS, MAX_CHARS = 150, 700  # AI 에세이가 사람 에세이보다 길어서, 길이가 단서가 되지 않게 자른다
 HUMAN_FPR = 0.01
+# 실제 LinkedIn 피드 판정(2026-12-24~28, 한국어 974개)에서 "AI 의심" 대부분이 0.5~0.6 에 몰려 있었다.
+# 2023년 이후 글 의심 비율: 기준 0.5 → 7.6%, 0.6 → 2.9%. 애매한 글을 의심으로 찍지 않으려고 하한을 둔다.
+# 대가: 외부 ChatGPT·Gemini 게시글 탐지율 67% → 52% (기준 0.512 → 0.6)
+MIN_THRESHOLD = 0.6
 
 
 def read(path):
@@ -101,7 +106,7 @@ def main():
     oof = np.zeros(len(y))
     for tr, va in GroupKFold(5).split(X, y, groups):
         oof[va] = make_model().fit([X[i] for i in tr], y[tr]).predict_proba([X[i] for i in va])[:, 1]
-    threshold = round(float(np.quantile(oof[y == 0], 1 - HUMAN_FPR)), 3)
+    threshold = max(MIN_THRESHOLD, round(float(np.quantile(oof[y == 0], 1 - HUMAN_FPR)), 3))
     print(f"교차검증 AUC {roc_auc_score(y, oof):.3f} · 기준점 {threshold} · AI 탐지율 {np.mean(oof[y == 1] >= threshold):.1%}")
 
     model = make_model().fit(X, y)
