@@ -9,27 +9,18 @@ async function render() {
 
   $('enabled').checked = enabled !== false;
 
-  const list = Object.values(results);
-  const count = { ai: 0, mixed: 0, human: 0 };
-  let sum = 0;
-  for (const r of list) {
-    count[r.label] = (count[r.label] || 0) + 1;
-    sum += r.score;
-  }
+  // engine 이 없는 것은 예전 점수 방식의 결과라 섞지 않는다
+  const list = Object.values(results).filter((r) => r.engine);
   const total = list.length;
-  const pct = (n) => (total ? Math.round((n / total) * 100) : 0);
+  const ai = list.filter((r) => r.label === 'ai').length;
+  const ratio = total ? `${Math.round((ai / total) * 100)}%` : null;
 
   $('total').textContent = total;
-  $('avg').textContent = total ? Math.round(sum / total) : '–';
-  $('ai').textContent = count.ai;
-  $('mixed').textContent = count.mixed;
-  $('human').textContent = count.human;
+  $('ai').textContent = ai;
+  $('none').textContent = total - ai;
   $('feedback').textContent = feedback.length;
-  $('aiRatio').textContent = total ? `${pct(count.ai)}%` : '–';
-
-  $('barAi').style.width = `${pct(count.ai)}%`;
-  $('barMixed').style.width = `${pct(count.mixed)}%`;
-  $('barHuman').style.width = `${pct(count.human)}%`;
+  $('aiRatio').textContent = ratio || '–';
+  $('barAi').style.width = ratio || '0%';
 }
 
 $('enabled').addEventListener('change', (e) => {
@@ -75,7 +66,8 @@ async function checkStatus() {
     setStatus(
       'ok',
       `✅ 실행 중 · 이 화면에서 글 ${found}개 감지, 배지 ${st.badges}개` +
-        (st.fallbackHits ? ` (대체 탐지 ${st.fallbackHits}개)` : ''),
+        (st.fallbackHits ? ` (대체 탐지 ${st.fallbackHits}개)` : '') +
+        (st.model ? ' · 학습 모델 사용' : ' · 모델 파일이 없어 규칙만 사용'),
     );
   } catch {
     setStatus(

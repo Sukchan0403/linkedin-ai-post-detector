@@ -5,8 +5,8 @@
 (() => {
   'use strict';
 
-  const D = globalThis.AIPostDetector;
-  if (!D) return;
+  const J = globalThis.AIPostJudge;
+  if (!J) return;
 
   // LinkedIn DOM 은 자주 바뀐다. 셀렉터는 여기서만 관리한다.
   const POST_SELECTORS = [
@@ -34,26 +34,39 @@
     'p[dir="ltr"]',
   ].join(',');
   const FALLBACK_CONTAINER = '[data-urn], [data-id], [role="article"], [role="listitem"], [componentkey]';
+  // 글 하나를 감싸는 상자. 이 안에서는 본문 하나만 고르고 나머지(댓글·인용 글)는 건너뛴다.
+  // [componentkey] 는 피드 전체를 감싸기도 해서 여기에 넣지 않는다.
+  const FALLBACK_POST = '[data-urn], [data-id], [role="article"], [role="listitem"]';
+  // 대체 탐지는 글이 나오는 화면에서만 쓴다. 프로필 소개·채용 공고 등을 글로 착각하지 않게 한다.
+  const FALLBACK_PATHS = /^\/(feed|posts|groups)(\/|$)|^\/in\/[^/]+\/recent-activity(\/|$)|^\/(company|school|showcase)\/[^/]+\/posts(\/|$)|^\/search\/results\/(content|all)(\/|$)/;
   const FALLBACK_EXCLUDE = '.aipd, [contenteditable="true"], [role="textbox"], header, nav, aside, form';
   const MIN_TEXT = 60; // 이보다 짧은 텍스트 조각은 본문 후보로 보지 않는다
   const MAX_TEXT = 6000; // LinkedIn 글 최대 길이(3000자)보다 크면 본문이 아니라 큰 컨테이너
 
   const MAX_STORED = 3000;
-  const state = new WeakMap(); // text element → { length, badge }
+  const state = new WeakMap(); // text element → { id, text, badge }
   const stats = { selectorHits: 0, fallbackHits: 0, badges: 0, lastScan: null };
   let enabled = true;
+  let ready = false; // 모델을 불러오기 전에는 배지를 붙이지 않는다
+  let model = null;
+  let threshold = 0.5;
   let pendingResults = {};
   let flushTimer = null;
 
   // ── 저장 ─────────────────────────────────────────────
 
   function saveResult(id, result) {
-    pendingResults[id] = { score: result.score, label: result.label, at: Date.now() };
+    pendingResults[id] = { label: result.label, engine: result.engine, modelScore: result.modelScore, at: Date.now() };
     clearTimeout(flushTimer);
     flushTimer = setTimeout(flushResults, 1000);
   }
 
-  async function flushResults() {
+  // 읽고-고쳐-쓰는 동안 다른 LinkedIn 탭이 끼어들어 서로의 저장을 덮어쓰지 않게 한다.
+  function withStorageLock(fn) {
+    return navigator.locks.request('aipd:storage', fn);
+  }
+
+  const flushResults = () => withStorageLock(async () => {
     const batch = pendingResults;
     pendingResults = {};
     const { results = {} } = await chrome.storage.local.get('results');
@@ -66,21 +79,23 @@
         .forEach((id) => delete results[id]);
     }
     await chrome.storage.local.set({ results });
-  }
+  });
 
-  async function saveFeedback(id, text, result, verdict) {
+  const saveFeedback = (id, text, result, verdict) => withStorageLock(async () => {
     const { feedback = [] } = await chrome.storage.local.get('feedback');
     feedback.push({
       id,
       verdict, // 'correct' | 'wrong'
-      score: result.score,
       label: result.label,
+      engine: result.engine,
+      modelScore: result.modelScore,
+      ruleScore: result.ruleScore,
       reasons: result.reasons.map((r) => r.id),
       text: text.slice(0, 2000),
       at: Date.now(),
     });
     await chrome.storage.local.set({ feedback: feedback.slice(-1000) });
-  }
+  });
 
   // ── DOM ──────────────────────────────────────────────
 
@@ -109,11 +124,8 @@
 
     const pill = el('button', 'aipd__pill');
     pill.type = 'button';
-    pill.textContent =
-      result.label === 'short'
-        ? `🤖 ${D.LABELS.short}`
-        : `🤖 ${result.score}% · ${D.LABELS[result.label]}`;
-    pill.title = '눌러서 근거 보기';
+    pill.textContent = `🤖 ${J.LABELS[result.label]}`;
+    pill.title = '눌러서 자세히 보기';
     badge.append(pill);
 
     if (result.label === 'short') return;
@@ -121,7 +133,13 @@
     const panel = el('div', 'aipd__panel');
     panel.hidden = true;
 
+    const verdict = result.engine === 'model'
+      ? (result.label === 'ai' ? '학습 모델이 보기에 AI가 쓴 글과 비슷합니다.' : '학습 모델이 뚜렷한 AI 흔적을 찾지 못했습니다.')
+      : (result.label === 'ai' ? 'AI 글에 흔한 문체 패턴이 많습니다.' : 'AI 글에 흔한 문체 패턴이 적습니다.');
+    panel.append(el('p', 'aipd__verdict', verdict));
+
     if (result.reasons.length) {
+      if (result.engine === 'model') panel.append(el('p', 'aipd__sub', '참고할 문체 특징 (판단에는 쓰지 않음)'));
       const list = el('ul', 'aipd__reasons');
       for (const r of result.reasons) {
         const li = el('li', r.points < 0 ? 'aipd__reason aipd__reason--human' : 'aipd__reason');
@@ -134,7 +152,9 @@
     }
 
     panel.append(
-      el('p', 'aipd__note', '문체 패턴 기반 추정입니다. AI가 썼다는 증거가 아닙니다.'),
+      el('p', 'aipd__note', result.label === 'ai'
+        ? '추정일 뿐, AI가 썼다는 증거가 아닙니다.'
+        : 'AI가 쓴 글도 놓칠 수 있습니다. 사람이 썼다는 뜻이 아닙니다.'),
     );
 
     const fb = el('div', 'aipd__feedback');
@@ -180,14 +200,19 @@
 
   // 2단계: 클래스명과 무관하게 "본문처럼 보이는 텍스트 덩어리" 찾기
   function findByFallback(targets) {
+    if (!FALLBACK_PATHS.test(location.pathname)) return;
     const root = document.querySelector('main') || document.body;
     const known = [...targets.keys()];
+    const done = new Set(targets.values()); // 이미 본문을 찾은 글 상자
     for (const node of root.querySelectorAll(FALLBACK_TEXT_SELECTORS)) {
       if (node.closest(FALLBACK_EXCLUDE)) continue;
       const len = textLength(node);
       if (len < MIN_TEXT || len > MAX_TEXT) continue;
       if (hasFallbackAncestor(node, root)) continue; // 가장 바깥 본문 덩어리만
       if (known.some((k) => k === node || k.contains(node) || node.contains(k))) continue;
+      if ([...done].some((post) => post.contains(node))) continue; // 댓글·인용 글
+      const box = node.closest(FALLBACK_POST);
+      if (box) done.add(box);
       targets.set(node, node.closest(FALLBACK_CONTAINER) || node.parentElement);
     }
   }
@@ -203,13 +228,15 @@
   }
 
   function processPost(textEl, post) {
+    // 본문 대상이 더 큰 요소로 바뀌면 전에 붙인 배지가 안에 남는다. 배지 글자가 분석에 섞이지 않게 지운다.
+    textEl.querySelectorAll('.aipd').forEach((b) => b.remove());
     const text = textEl.innerText || '';
-    const prev = state.get(textEl);
-    // "더보기"를 눌러 본문이 늘어났을 때만 다시 분석
-    if (prev && prev.badge.isConnected && Math.abs(prev.length - text.length) < 20) return;
-
-    const result = D.analyze(text);
     const id = postId(post, text);
+    const prev = state.get(textEl);
+    // "더보기"로 본문이 늘거나, LinkedIn 이 같은 요소를 다른 글에 재사용하면 다시 분석
+    if (prev && prev.badge.isConnected && prev.id === id && prev.text === text) return;
+
+    const result = J.judge(text, model, threshold);
 
     let badge = prev && prev.badge;
     if (!badge || !badge.isConnected) {
@@ -217,13 +244,13 @@
       textEl.parentElement.insertBefore(badge, textEl);
     }
     renderBadge(badge, id, text, result);
-    state.set(textEl, { length: text.length, badge });
+    state.set(textEl, { id, text, badge });
 
     if (result.label !== 'short') saveResult(id, result);
   }
 
   function scan() {
-    if (!enabled) return;
+    if (!enabled || !ready) return;
     findTargets().forEach((post, textEl) => processPost(textEl, post));
     stats.badges = document.querySelectorAll('.aipd').length;
     stats.lastScan = Date.now();
@@ -247,16 +274,28 @@
   // 팝업의 진단 요청에 응답
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg && msg.type === 'aipd:status') {
-      sendResponse({ ...stats, enabled, url: location.pathname });
+      sendResponse({ ...stats, enabled, model: Boolean(model), url: location.pathname });
     }
   });
 
   // ── 시작 ─────────────────────────────────────────────
 
-  chrome.storage.local.get({ enabled: true }).then((s) => {
+  async function loadModel() {
+    try {
+      const data = await chrome.runtime.sendMessage({ type: 'aipd:model' });
+      if (!data) return;
+      model = globalThis.AIPostModel.create(data);
+      threshold = data.threshold ?? 0.5;
+    } catch (e) {
+      console.warn('[AI Post Detector] 모델을 불러오지 못해 규칙만 씁니다', e);
+    }
+  }
+
+  Promise.all([chrome.storage.local.get({ enabled: true }), loadModel()]).then(([s]) => {
     enabled = s.enabled;
+    ready = true;
     scan();
-    console.info('[AI Post Detector] 실행 중', { ...stats });
+    console.info('[AI Post Detector] 실행 중', { ...stats, model: Boolean(model) });
   });
 
   chrome.storage.onChanged.addListener((changes, area) => {

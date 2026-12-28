@@ -444,7 +444,7 @@
     short: '너무 짧음',
   };
 
-  const api = { analyze, normalize, LABELS, MIN_CHARS, THRESHOLD_AI, THRESHOLD_MIXED };
+  const api = { analyze, normalize, hangulRatio, LABELS, MIN_CHARS, THRESHOLD_AI, THRESHOLD_MIXED };
 
   if (typeof module === 'object' && module.exports) {
     module.exports = api;
