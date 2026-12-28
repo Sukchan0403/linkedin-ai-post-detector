@@ -23,6 +23,9 @@ const MODEL = { threshold: 0.5, preprocess: { ending_regex: '(?!)', ending_token
 const EN = 'We finished the migration last week and the dashboards look normal. '.repeat(4);
 const box = (t, tag = 'span') => `<${tag} dir="ltr" style="white-space:pre-wrap">${t}</${tag}>`;
 
+// 글 번호가 없고 클래스명도 알 수 없는 실제 화면과 비슷한 구조
+const plain = (n, age, t) => `<div><div><div><a>${n}</a><span>개발자 | 4년차</span><p>${age}</p></div></div><div><div>${box(t, 'p')}</div></div></div>`;
+
 const PAGES = {
   // 알려진 구조: 본문 + 댓글
   '/feed/known': `<main><div data-urn="urn:li:activity:1"><div class="update-components-text">${HUMAN}</div>
@@ -33,10 +36,12 @@ const PAGES = {
   // 글마다 감싸는 상자를 구분할 수 없는 구조: 글을 놓치면 안 된다
   '/feed/flat': `<main componentkey="feed"><div>${box(HUMAN, 'p')}</div><div>${box(AI, 'p')}</div></main>`,
   '/in/someone/': `<main><section>${box(HUMAN)}</section></main>`,
-  '/in/someone/recent-activity/all/': `<main><section>${box(HUMAN)}</section></main>`,
+  '/in/someone/recent-activity/all/': `<main><section role="listitem"><a href="/feed/update/urn:li:activity:6500000000000000000/">글 보기</a>${box(HUMAN + ' 옛날')}</section></main>`,
   '/feed/short': `<main><div data-urn="urn:li:activity:9"><div class="update-components-text">${AI.slice(0, 100)}</div></div></main>`,
   '/feed/english': `<main><div data-urn="urn:li:activity:8"><div class="update-components-text">${EN}</div></div></main>`,
   '/feed/nomodel': `<main><div data-urn="urn:li:activity:7"><div class="update-components-text">${HUMAN}</div></div></main>`,
+  '/in/plain/recent-activity/all/': `<main componentkey="x"><div>${plain('가', '4년 • 수정됨 •', HUMAN + ' 하나')}${plain('나', '2개월 •', HUMAN + ' 둘')}${plain('다', '', HUMAN + ' 셋')}</div></main>`,
+  '/feed/more': `<main><div componentkey="m">${plain('라', '5년 •', HUMAN + ' 넷 …더보기')}</div></main>`,
   '/feed/recycle': `<main><div data-urn="urn:li:activity:1"><div class="update-components-text" style="white-space:pre-wrap">${HUMAN}</div></div></main>`,
   '/feed/tabA': `<main><div data-urn="urn:li:activity:A"><div class="update-components-text">${HUMAN}</div></div></main>`,
   '/feed/tabB': `<main><div data-urn="urn:li:activity:B"><div class="update-components-text">${HUMAN}</div></div></main>`,
@@ -67,12 +72,15 @@ const RUNNER = `
     t.textContent = next.padEnd(${HUMAN.length} + 5, ' .').slice(0, Math.max(next.length, ${HUMAN.length} + 5));
     t.closest('[data-urn]').setAttribute('data-urn', 'urn:li:activity:2');
     out.lengthGap = Math.abs(t.innerText.length - ${HUMAN.length});
+    const more = docs['/feed/more'].querySelector('p[dir]');
+    more.textContent = more.textContent.replace('…더보기', '그리고 뒤에 이어지는 이야기가 더 있음');
     await sleep(900);
     out.recycled = badges(docs['/feed/recycle']);
     docs['/feed/tabA'].querySelector('.aipd__fb-btn').click();
     docs['/feed/tabB'].querySelector('.aipd__fb-btn').click();
     await sleep(2200);
-    out.ids = Object.keys(store.results || {}); out.feedback = (store.feedback || []).map((f) => f.id);
+    out.ids = Object.keys(store.results || {}); out.years = Object.values(store.results || {}).map((x) => x.postedAt && Math.floor((Date.now() - x.postedAt) / 31557600000));
+    out.dates = Object.values(store.results || {}).map((x) => x.postedAt).filter(Boolean); out.feedback = (store.feedback || []).map((f) => f.id);
     await fetch('/done', { method: 'POST', body: JSON.stringify(out) });
   })().catch((e) => fetch('/done', { method: 'POST', body: JSON.stringify({ error: String(e.stack) }) }));`;
 
@@ -86,7 +94,7 @@ async function run() {
       req.on('data', (c) => { b += c; }).on('end', () => { res.end(); done(JSON.parse(b)); });
       return;
     }
-    const js = req.url.match(/^\/src\/(detector|model|judge|content)\.js$/);
+    const js = req.url.match(/^\/src\/(detector|model|judge|postdate|content)\.js$/);
     if (js) {
       const file = js[1] === 'content' && process.env.CONTENT_JS ? process.env.CONTENT_JS : path.join(ROOT, 'src', `${js[1]}.js`);
       res.setHeader('content-type', 'text/javascript; charset=utf-8');
@@ -94,7 +102,7 @@ async function run() {
     }
     res.setHeader('content-type', 'text/html; charset=utf-8');
     if (req.url === '/') return void res.end(html(`<script>${RUNNER}</script>`));
-    if (PAGES[req.url]) return void res.end(html(`${PAGES[req.url]}<script>${STUB}</script><script src="/src/detector.js"></script><script src="/src/model.js"></script><script src="/src/judge.js"></script><script src="/src/content.js"></script>`));
+    if (PAGES[req.url]) return void res.end(html(`${PAGES[req.url]}<script>${STUB}</script><script src="/src/detector.js"></script><script src="/src/model.js"></script><script src="/src/judge.js"></script><script src="/src/postdate.js"></script><script src="/src/content.js"></script>`));
     res.statusCode = 404;
     res.end();
   });
@@ -126,6 +134,12 @@ test('content.js (크롬)', { skip: !CHROME && '크롬이 없음' }, async (t) =
   await t.test('글 상자를 구분할 수 없어도 글을 놓치지 않음', () => assert.equal(r['/feed/flat'].length, 2));
   await t.test('프로필 소개글에는 배지 없음', () => assert.deepEqual(r['/in/someone/'], []));
   await t.test('프로필의 활동 글에는 배지 있음', () => assert.equal(r['/in/someone/recent-activity/all/'].length, 1));
+  await t.test('글 안의 링크에서 올린 시각을 저장', () => assert.ok(r.dates.includes(Number(6500000000000000000n >> 22n))));
+  await t.test('글 번호가 없으면 화면의 "4년 •"을 읽고, 옆 글의 날짜는 쓰지 않음', () => {
+    assert.equal(r.years.filter((y) => y === 4).length, 1);
+    assert.equal(r.years.filter((y) => y === 0).length, 1);
+  });
+  await t.test('더보기를 눌러도 한 번만 셈', () => assert.equal(r.years.filter((y) => y === 5).length, 1));
   await t.test('요소가 다른 글로 재사용되면 길이가 비슷해도 다시 분석', () => {
     assert.ok(r.lengthGap < 20, `길이 차이 ${r.lengthGap}`);
     assert.deepEqual([r['/feed/recycle'][0].label, r.recycled.length, r.recycled[0].label], ['none', 1, 'ai']);

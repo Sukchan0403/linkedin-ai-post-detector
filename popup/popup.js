@@ -21,6 +21,14 @@ async function render() {
   $('feedback').textContent = feedback.length;
   $('aiRatio').textContent = ratio || '–';
   $('barAi').style.width = ratio || '0%';
+
+  // ChatGPT 가 나오기 전 글에서 의심이 뜨면 오탐이다
+  const old = AIPostDate.countOld(results);
+  $('old').textContent =
+    (old.total
+      ? `2022년 11월 이전 한국어 글: ${old.total}개 중 ${old.ai}개 의심 (${((old.ai / old.total) * 100).toFixed(1)}%)`
+      : '2022년 11월 이전 한국어 글: 아직 없음') +
+    (old.undated ? ` · 날짜를 모르는 글 ${old.undated}개` : '');
 }
 
 $('enabled').addEventListener('change', (e) => {
@@ -67,7 +75,8 @@ async function checkStatus() {
       'ok',
       `✅ 실행 중 · 이 화면에서 글 ${found}개 감지, 배지 ${st.badges}개` +
         (st.fallbackHits ? ` (대체 탐지 ${st.fallbackHits}개)` : '') +
-        (st.model ? ' · 학습 모델 사용' : ' · 모델 파일이 없어 규칙만 사용'),
+        (st.model ? ' · 학습 모델 사용' : ' · 모델 파일이 없어 규칙만 사용') +
+        ` · 날짜 읽음 ${st.dated}/${st.analyzed}`,
     );
   } catch {
     setStatus(
