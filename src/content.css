@@ -8,6 +8,7 @@
 
 .aipd--ai { --aipd-color: #b42318; --aipd-bg: #fdecea; }
 .aipd--mixed { --aipd-color: #b54708; --aipd-bg: #fef4e6; }
+.aipd--none { --aipd-color: #5f6b7a; --aipd-bg: #eef1f4; }
 .aipd--human { --aipd-color: #067647; --aipd-bg: #e9f7ef; }
 
 .aipd__pill {
@@ -49,7 +50,9 @@
 
 .aipd__reason--human .aipd__pts { color: #067647; }
 
-.aipd__empty { margin: 0; }
+.aipd__empty, .aipd__verdict { margin: 0; }
+.aipd__verdict { margin-bottom: 6px; font-weight: 600; }
+.aipd__sub { margin: 0 0 2px; font-size: 12px; color: #5f6b7a; }
 
 .aipd__note { margin: 8px 0 0; font-size: 12px; color: #5f6b7a; }
 

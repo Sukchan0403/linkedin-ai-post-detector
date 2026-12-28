@@ -5,7 +5,8 @@
 JSON 만으로 점수를 계산한다(브라우저에서 쓸 계산과 같은 방식). 실패하면 종료 코드 1.
 KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않는다(개선 목표로 걸어 둔 항목).
 
-    .venv/bin/python scripts/check_model.py
+    .venv/bin/python scripts/check_model.py                     # models/baseline.json
+    .venv/bin/python scripts/check_model.py models/wide.json    # 다른 모델 (JSON 에 threshold 가 있으면 그 기준점 사용)
 
 검사 항목
   1. 평가 세트: 사람 글 오탐률, 존댓말 사람 글 오탐률, AI 탐지율
@@ -103,6 +104,7 @@ class JsonModel:
 
     def __init__(self, path):
         m = json.loads(Path(path).read_text())
+        self.threshold = m.get("threshold", 0.5)
         self.lo, self.hi = m["ngram_range"]
         self.vocab, self.idf, self.coef, self.b = m["vocab"], m["idf"], m["coef"], m["intercept"]
         pp = m["preprocess"]
@@ -140,11 +142,14 @@ class JsonModel:
 def main():
     from train_baseline import load, make_model, xy  # noqa: PLC0415
 
-    model = JsonModel(ROOT / "models" / "baseline.json")
+    path = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / "models" / "baseline.json"
+    model = JsonModel(path)
+    limit = model.threshold
+    print(f"{path.name} · 기준점 {limit}\n")
     test = load("eval")
     humans = [r for r in test if r["label"] == "human"]
     ais = [r for r in test if r["label"] == "ai"]
-    flagged = lambda rows, f=lambda t: t: [model.score(f(r["text"])) >= 0.5 for r in rows]  # noqa: E731
+    flagged = lambda rows, f=lambda t: t: [model.score(f(r["text"])) >= limit for r in rows]  # noqa: E731
     rate = lambda xs: sum(xs) / max(1, len(xs))  # noqa: E731
 
     results, failures, known, fixed = [], [], [], []
@@ -174,7 +179,7 @@ def main():
             check(f"회귀: {url[-30:]}", "평가 세트에 없음", False)
             continue
         s = model.score(r["text"])
-        check(f"회귀: {r['title'][:24]}", f"{s:.2f}", s < 0.5, "0.5 미만이어야 함")
+        check(f"회귀: {r['title'][:24]}", f"{s:.2f}", s < limit, f"{limit} 미만이어야 함")
 
     bh = [r for r in humans if register(r["text"]) == "banmal"]
     sf = rate(flagged(bh, lambda t: swap_register(t, TO_JONDAE)))
@@ -189,7 +194,12 @@ def main():
     check("기호(.., ~, -, 괄호) 정리한 사람 글 오탐률", f"{tf:.1%}", tf <= LIMITS["tidied_human_fpr"],
           f"상한 {LIMITS['tidied_human_fpr']:.0%}")
 
-    sk = make_model().fit(*xy(load("train")))
+    if path.stem == "wide":
+        from train_wide import load_wide  # noqa: PLC0415
+        train = load_wide()[0]
+    else:
+        train = load("train")
+    sk = make_model().fit(*xy(train))
     sample = [r["text"] for r in test[::20]]
     diff = max(abs(a - model.score(t)) for a, t in zip(sk.predict_proba(sample)[:, 1], sample))
     check("JSON 점수 == scikit-learn 점수", f"최대 차이 {diff:.1e}", diff < 1e-3)
@@ -199,7 +209,7 @@ def main():
              "오늘은 짧게.. 배포하다 터졌다 ㅋㅋ\r\n내일 다시 해야지~", "👍🏻 좋은 글 감사합니다\u2028다음 편도 기대돼요"]
     texts = [r["text"] for r in test[::10]] + extra
     js = subprocess.run(
-        ["node", "-e", JS_SCORE, str(ROOT / "models" / "baseline.json")],
+        ["node", "-e", JS_SCORE, str(path)],
         input=json.dumps(texts), capture_output=True, text=True, check=False, cwd=ROOT,
     )
     if js.returncode != 0:
@@ -211,12 +221,12 @@ def main():
     from match_format import normalize  # noqa: PLC0415
 
     for key, (label, name) in EXTERNAL.items():
-        path = ROOT / "data" / "external" / name
-        if not path.exists():
+        ext = ROOT / "data" / "external" / name
+        if not ext.exists():
             results.append(("–", label, "건너뜀", "collect_public.py → prepare_public.py 를 먼저 실행"))
             continue
-        rows = [json.loads(l) for l in path.read_text().splitlines() if l.strip()]
-        hits = [model.score(normalize(r["text"])) >= 0.5 for r in rows]
+        rows = [json.loads(l) for l in ext.read_text().split("\n") if l.strip()]
+        hits = [model.score(normalize(r["text"])) >= limit for r in rows]
         by_family = {}
         for r, hit in zip(rows, hits):
             by_family.setdefault(r.get("family", "?"), []).append(hit)

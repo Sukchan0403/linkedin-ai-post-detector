@@ -6,3 +6,6 @@ node_modules/
 data/
 __pycache__/
 .venv/
+
+# 이용 허가를 확인하지 못한 데이터로 학습한 모델. 배포하지 않는다
+models/wide.json
