@@ -4,8 +4,14 @@
 
 - 학습: 벨로그 사람 글 + Claude 글 + 직접 만든 ChatGPT·Gemini 글 (train_baseline 과 같음)
         + KatFish 에세이(학생 글, GPT-4o·Solar·Qwen·Llama 글) + 네이버 블로그 사람 글
-- 일반 답변(ko_answers)은 넣지 않는다. 넣으면 "격식 있게 설명하는 글 = AI" 를 배워
-  사람이 쓴 논문 초록의 70% 를 AI 로 찍었다 (2026-12-28 실험).
+        + ChatGPT·Gemini 일반 답변(ko_answers) 중 요청 단위 절반 + 한국어 위키백과 사람 글(collect_wiki.py)
+- 일반 답변만 넣으면 "격식 있게 설명하는 글 = AI" 를 배워 사람이 쓴 논문 초록의 70% 를 AI 로 찍었다
+  (2026-12-28). 그래서 같은 종류의 사람 글(위키백과 설명문)을 함께 넣는다. 답변의 나머지 절반은
+  check_model.py 의 시험에만 쓴다 (answer_in_train 으로 나눔).
+- 짧은 글: 글마다 150~300자 조각 2개를 더해 학습한다. 긴 글로만 배우면 짧은 글 점수가 낮게 깔린다.
+- 말투 바꾼 글: 존댓말 AI 글은 반말로, 반말 사람 글은 존댓말로 바꾼 사본을 양쪽에 똑같이 더한다.
+  어미 중립화만으로는 "반말로 쓰라고 시킨 AI 글"을 87% 만 잡았다 (check_model 하한 90%).
+- 사람 에세이는 3배로 반영한다. 논증 에세이가 설명형 답변과 비슷해 오탐이 났다 (31개 중 3개 → 1개).
 - 주제·묶음 단위로 20% 를 학습에서 빼고 마지막 시험에만 쓴다
 - 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값, 단 MIN_THRESHOLD(0.6) 아래로는 내리지 않는다.
   JSON 의 threshold 로 저장한다
@@ -46,7 +52,14 @@ HUMAN_FPR = 0.01
 # 실제 LinkedIn 피드 판정(2026-12-24~28, 한국어 974개)에서 "AI 의심" 대부분이 0.5~0.6 에 몰려 있었다.
 # 2023년 이후 글 의심 비율: 기준 0.5 → 7.6%, 0.6 → 2.9%. 애매한 글을 의심으로 찍지 않으려고 하한을 둔다.
 # 대가: 외부 ChatGPT·Gemini 게시글 탐지율 67% → 52% (기준 0.512 → 0.6)
-MIN_THRESHOLD = 0.6
+# 2026-12-29: 답변·위키·짧은 조각을 넣은 뒤 시험 세트에서 0.6 은 사람 오탐 1.3%, 0.7 은 0.7%
+# (처음 보는 답변 탐지 88% → 83%). 사람 오탐 1% 이하를 지키려고 0.7 로 올린다.
+MIN_THRESHOLD = 0.7
+WIKI = RAW / "wiki_ko.jsonl"
+ANSWERS = ROOT / "data" / "external" / "ko_answers.jsonl"
+CHUNKS_PER_TEXT = 2
+ESSAY_HUMAN_WEIGHT = 3
+_ENDS = re.compile(r"[.!?…~]+[\"')\]]?(?=\s|$)|[다요](?=\s|$)")
 
 
 def read(path):
@@ -71,6 +84,47 @@ def fetch_missing():
         BLOG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
 
 
+def answer_in_train(r):
+    """ko_answers 를 요청 단위로 반씩 나눈다. True 면 학습, False 면 check_model.py 시험용."""
+    key = r.get("prompt") or r["text"]
+    return int(hashlib.sha256(key.encode()).hexdigest()[:12], 16) % 2 == 1
+
+
+def chunk(text, rng, lo=150, hi=300):
+    """문장 경계에서 lo~hi 자 조각 하나 (글 앞·중간 아무 데서나)."""
+    starts = [0] + [m.end() for m in _ENDS.finditer(text) if m.end() < len(text) - lo]
+    for _ in range(10):
+        seg = text[rng.choice(starts):].lstrip()
+        ends = [m.end() for m in _ENDS.finditer(seg) if lo <= m.end() <= hi]
+        if ends:
+            return seg[: rng.choice(ends)]
+    return None
+
+
+def fit_rows(rows, seed=0):
+    """학습에 실제로 넣는 글: 사람 에세이 3배 + 글마다 짧은 조각. seed 가 같으면 결과도 같다 (check_model 재현용)."""
+    import random  # noqa: PLC0415
+
+    rng = random.Random(seed)
+    out = []
+    for r in rows:
+        out += [r] * (ESSAY_HUMAN_WEIGHT if (r["kind"], r["label"]) == ("essay", "human") else 1)
+    from check_model import TO_BANMAL, TO_JONDAE, register, swap_register  # noqa: PLC0415
+
+    for r in rows:
+        reg = register(r["full"])
+        if r["label"] == "ai" and reg == "jondae":
+            out.append({**r, "text": swap_register(r["text"], TO_BANMAL)})
+        elif r["label"] == "human" and reg == "banmal":
+            out.append({**r, "text": swap_register(r["text"], TO_JONDAE)})
+    for r in rows:
+        for _ in range(CHUNKS_PER_TEXT):
+            c = chunk(r["full"], rng)
+            if c:
+                out.append({**r, "text": c})
+    return out
+
+
 def row(kind, label, group, text):
     text = normalize(text)
     return {"kind": kind, "label": label, "group": group, "full": text, "text": text[:MAX_CHARS]}
@@ -88,10 +142,15 @@ def load_wide():
         rows.append(row("essay", "ai" if r["label"] else "human", "e:" + r["topic"], r["text"]))
     for r in read(BLOG):  # 이어진 글은 같은 블로그일 수 있어 10개씩 묶는다
         rows.append(row("blog", "human", f"b:{int(r['id'].split('-')[1]) // 10}", r["text"]))
+    for r in read(WIKI):
+        rows.append(row("wiki", "human", "w:" + r["id"], r["text"]))
+    for r in read(ANSWERS):  # 학습 절반만. 나머지는 시험용이라 여기 넣지 않는다
+        if answer_in_train(r):
+            rows.append(row("answer", "ai", "a:" + hashlib.sha256((r.get("prompt") or r["text"]).encode()).hexdigest()[:12], r["text"]))
     rows = [r for r in rows if len(r["text"]) >= MIN_CHARS]
     # 종류마다 묶음의 20% 를 시험용으로 뺀다 (해시 순서라 다시 돌려도 같다)
     held = set()
-    for prefix in "veb":
+    for prefix in "vebw":
         groups = sorted({r["group"] for r in rows if r["group"][0] == prefix}, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
         held.update(groups[: max(1, round(len(groups) * 0.2))])
     return [r for r in rows if r["group"] not in held], [r for r in rows if r["group"] in held]
@@ -105,11 +164,11 @@ def main():
 
     oof = np.zeros(len(y))
     for tr, va in GroupKFold(5).split(X, y, groups):
-        oof[va] = make_model().fit([X[i] for i in tr], y[tr]).predict_proba([X[i] for i in va])[:, 1]
+        oof[va] = make_model().fit(*xy(fit_rows([train[i] for i in tr]))).predict_proba([X[i] for i in va])[:, 1]
     threshold = max(MIN_THRESHOLD, round(float(np.quantile(oof[y == 0], 1 - HUMAN_FPR)), 3))
     print(f"교차검증 AUC {roc_auc_score(y, oof):.3f} · 기준점 {threshold} · AI 탐지율 {np.mean(oof[y == 1] >= threshold):.1%}")
 
-    model = make_model().fit(X, y)
+    model = make_model().fit(*xy(fit_rows(train)))
     print("\n시험용으로 뺀 글 (기준점을 넘은 비율)")
     for kind, label in sorted({(r["kind"], r["label"]) for r in test}):
         rows = [r for r in test if (r["kind"], r["label"]) == (kind, label)]
