@@ -21,6 +21,7 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
   7. 원문 길이 그대로의 사람 글(벨로그 평가 글 원문). 확장은 글을 자르지 않고 700자 구간 중간값으로 판정한다
      (src/judge.js 의 windowScore = 여기 window_score). 1~3 의 평가 글은 길이를 맞춰 잘라 둔 글이다.
   8. Gemini API 로 만든 시험용 링크드인 글 (make_test_gemini.py, 학습에 안 씀)
+  9. (wide 모델) 2022년 11월 이전 국민청원 글 오탐률 (collect_petitions.py, 학습에 안 씀)
 """
 import json
 import math
@@ -42,9 +43,10 @@ LIMITS = {
     "tidied_human_fpr": 0.02,  # 기호 정리한 사람 글 오탐률 상한 (2026-12-24 모델 1.0%)
     "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
     "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
-    "wide_human_fpr": 0.02,
+    "wide_human_fpr": 0.02,  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
+    "petition_human_fpr": 0.02,  # 2022년 11월 이전 국민청원 글 오탐률 상한 (V1 목표와 같은 값)
     "full_length_human_fpr": 0.01,  # 원문 길이 벨로그 사람 글 오탐률 상한
-    "gemini_post_recall": 0.85,  # Gemini API 시험용 링크드인 글 탐지율 하한  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
+    "gemini_post_recall": 0.85,  # Gemini API 시험용 링크드인 글 탐지율 하한
 }
 
 # 지금 모델이 통과하지 못하는 것을 알고 걸어 둔 목표. 통과하기 시작하면 여기서 빼서 정식 검사로 만든다.
@@ -289,6 +291,17 @@ def main():
         else:
             wdiff = max(abs(a - model.window_score(t)) for a, t in zip(json.loads(js.stdout), texts_full[:40]))
             check("JS 구간 중간값 == Python 구간 중간값 (긴 글 40개)", f"최대 차이 {wdiff:.1e}", wdiff < 1e-6)
+
+    petitions = ROOT / "data" / "external" / "petitions_ko.jsonl"
+    if path.stem == "wide" and not petitions.exists():
+        results.append(("–", "국민청원 사람 글 오탐률", "건너뜀", "collect_petitions.py 를 먼저 실행"))
+    elif path.stem == "wide":
+        texts_p = [js_normalize(json.loads(l)["text"]) for l in petitions.read_text().split("\n") if l.strip()]
+        texts_p = [t for t in texts_p if len(t) >= 150]  # 확장도 150자 미만은 판단하지 않는다
+        hits = [model.window_score(t) >= limit for t in texts_p]
+        v = rate(hits)
+        check(f"2022년 11월 이전 국민청원 사람 글 오탐률 ({len(hits)}개)", f"{v:.1%}", v <= LIMITS["petition_human_fpr"],
+              f"상한 {LIMITS['petition_human_fpr']:.0%} · {sum(hits)}개 의심")
 
     gem = ROOT / "data" / "external" / "gemini_posts.jsonl"
     if gem.exists():
