@@ -8,6 +8,8 @@
 - 일반 답변만 넣으면 "격식 있게 설명하는 글 = AI" 를 배워 사람이 쓴 논문 초록의 70% 를 AI 로 찍었다
   (2026-12-28). 그래서 같은 종류의 사람 글(위키백과 설명문)을 함께 넣는다. 답변의 나머지 절반은
   check_model.py 의 시험에만 쓴다 (answer_in_train 으로 나눔).
+- Gemini API 학습용 링크드인 글(make_train_gemini.py, 시험용과 다른 주제). 웹에서 만든 글과 같이 제목 줄과
+  굵게 표시를 지우고 넣는다 (import_manual.py 와 같은 정리)
 - 짧은 글: 글마다 150~300자 조각 2개를 더해 학습한다. 긴 글로만 배우면 짧은 글 점수가 낮게 깔린다.
 - 말투 바꾼 글: 존댓말 AI 글은 반말로, 반말 사람 글은 존댓말로 바꾼 사본을 양쪽에 똑같이 더한다.
   어미 중립화만으로는 "반말로 쓰라고 시킨 AI 글"을 87% 만 잡았다 (check_model 하한 90%).
@@ -57,6 +59,7 @@ HUMAN_FPR = 0.01
 MIN_THRESHOLD = 0.7
 WIKI = RAW / "wiki_ko.jsonl"
 ANSWERS = ROOT / "data" / "external" / "ko_answers.jsonl"
+GEMINI = RAW / "train_ai_gemini.jsonl"
 CHUNKS_PER_TEXT = 2
 ESSAY_HUMAN_WEIGHT = 3
 _ENDS = re.compile(r"[.!?…~]+[\"')\]]?(?=\s|$)|[다요](?=\s|$)")
@@ -144,13 +147,19 @@ def load_wide():
         rows.append(row("blog", "human", f"b:{int(r['id'].split('-')[1]) // 10}", r["text"]))
     for r in read(WIKI):
         rows.append(row("wiki", "human", "w:" + r["id"], r["text"]))
+    if GEMINI.exists():
+        from collect_public import strip_chat  # noqa: PLC0415
+        from import_manual import drop_title  # noqa: PLC0415
+
+        for r in read(GEMINI):
+            rows.append(row("gemini", "ai", "g:" + r["topic"], drop_title(strip_chat(r["text"]))))
     for r in read(ANSWERS):  # 학습 절반만. 나머지는 시험용이라 여기 넣지 않는다
         if answer_in_train(r):
             rows.append(row("answer", "ai", "a:" + hashlib.sha256((r.get("prompt") or r["text"]).encode()).hexdigest()[:12], r["text"]))
     rows = [r for r in rows if len(r["text"]) >= MIN_CHARS]
     # 종류마다 묶음의 20% 를 시험용으로 뺀다 (해시 순서라 다시 돌려도 같다)
     held = set()
-    for prefix in "vebw":
+    for prefix in "vebwg":
         groups = sorted({r["group"] for r in rows if r["group"][0] == prefix}, key=lambda g: hashlib.sha256(g.encode()).hexdigest())
         held.update(groups[: max(1, round(len(groups) * 0.2))])
     return [r for r in rows if r["group"] not in held], [r for r in rows if r["group"] in held]
