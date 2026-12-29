@@ -15,10 +15,12 @@ import re
 import time
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 OUT = ROOT / "data" / "raw" / "wiki_ko.jsonl"
+MORE = ROOT / "data" / "raw" / "wiki_ko_more.jsonl"  # 학습에만 쓰는 추가분. wiki_ko 의 시험용 20% 가 바뀌지 않게 따로 둔다
 API = "https://datasets-server.huggingface.co/rows?"
 UA = "ai-text-eval-dataset-bot/0.1 (non-commercial research; low rate)"
 TOTAL = 647897
@@ -57,19 +59,27 @@ def prose(text):
     return out if len(out) >= MIN_CHARS else None
 
 
-def main():
+def collect(out, offsets, seen):
     rows = []
-    for i in range(PAGES):
-        offset = i * (TOTAL // PAGES)
-        for x in get(offset):
+    with ThreadPoolExecutor(3) as pool:
+        pages = list(pool.map(get, offsets))
+    if not all(pages):
+        raise SystemExit(f"받지 못한 페이지가 {sum(not p for p in pages)}개 있어 저장하지 않았습니다. 다시 실행하세요")
+    for page in pages:
+        for x in page:
             r = x["row"]
             text = prose(r["text"])
-            if text:
+            if text and r["id"] not in seen:
+                seen.add(r["id"])
                 rows.append({"id": f"wiki-{r['id']}", "label": "human", "source": "ko.wikipedia", "title": r["title"], "text": text})
-        time.sleep(1.2)
-        print(f"\r{i + 1}/{PAGES} 페이지 · {len(rows)}개", end="", flush=True)
-    OUT.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
-    print(f"\n{OUT.relative_to(ROOT)}: {len(rows)}개")
+    out.write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+    print(f"{out.relative_to(ROOT)}: {len(rows)}개")
+
+
+def main():
+    step, seen = TOTAL // PAGES, set()
+    collect(OUT, [i * step for i in range(PAGES)], seen)
+    collect(MORE, [i * step + step * k // 3 for k in (1, 2) for i in range(PAGES)], seen)
 
 
 if __name__ == "__main__":

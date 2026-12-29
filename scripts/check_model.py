@@ -43,7 +43,7 @@ LIMITS = {
     "swapped_ai_recall": 0.90,  # 반말로 바꾼 AI 글 탐지율 하한
     "tidied_human_fpr": 0.02,  # 기호 정리한 사람 글 오탐률 상한 (2026-12-24 모델 1.0%)
     "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
-    "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
+    "external_answer_recall": 0.80,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (2026-12-29 모델 84.3%)
     "wide_human_fpr": 0.02,  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
     "petition_human_fpr": 0.02,  # 2022년 11월 이전 국민청원 글 오탐률 상한 (V1 목표와 같은 값)
     "formal_human_fpr": 0.02,  # 격식체 사람 글 오탐률 상한 (2026-12-29 이전 모델 18%)
@@ -251,6 +251,7 @@ def main():
 
     if path.stem == "wide":
         from train_wide import fit_rows, load_wide  # noqa: PLC0415
+        from train_wide import make_model  # noqa: PLC0415  (baseline 과 글자 조각 수가 다르다)
         train, wide_test = load_wide()
         train = fit_rows(train)
         for kind in ("velog", "blog", "essay", "wiki"):

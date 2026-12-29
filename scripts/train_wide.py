@@ -10,7 +10,9 @@
   check_model.py 의 시험에만 쓴다 (answer_in_train 으로 나눔).
 - Gemini API 학습용 링크드인 글(make_train_gemini.py, 시험용과 다른 주제). 웹에서 만든 글과 같이 제목 줄과
   굵게 표시를 지우고 넣는다 (import_manual.py 와 같은 정리)
-- 격식체 사람 글: 국민청원(collect_petitions.py) 1,200개 + 연설문 등 옛 격식체 글(collect_formal.py) 800개.
+- 답변 추가분(collect_answers_more.py)은 대화마다 3개까지. 답변만 늘리면 AI 게시글 탐지가 떨어져서, 사람 설명문·격식체도
+  늘리고 AI 게시글을 3배로 반영하고 글자 조각도 3배로 했다. 조합은 시험 글이 아니라 교차검증으로 골랐다 (2026-12-29)
+- 격식체 사람 글: 국민청원(collect_petitions.py) + 연설문 등 옛 격식체 글(collect_formal.py).
   이게 없으면 격식 있게 의견을 말하는 사람 글을 19% 나 AI 로 의심했다. 청원 글만 넣어도 연설문 오탐이
   18% → 6% 로 줄어, 한 종류의 말투만 외운 것은 아니다 (2026-12-29 실험).
 - 짧은 글: 글마다 150~300자 조각 2개를 더해 학습한다. 긴 글로만 배우면 짧은 글 점수가 낮게 깔린다.
@@ -43,7 +45,8 @@ from sklearn.model_selection import GroupKFold
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "scripts"))
 from match_format import normalize  # noqa: E402
-from train_baseline import ENDING_RE, ENDING_TOKEN, HASHTAG_RE, make_model, xy  # noqa: E402
+from train_baseline import ENDING_RE, ENDING_TOKEN, HASHTAG_RE, xy  # noqa: E402
+from train_baseline import make_model as make_baseline_model  # noqa: E402
 
 RAW = ROOT / "data" / "raw"
 ESSAY = RAW / "katfish_essay.jsonl"
@@ -68,8 +71,12 @@ HUMAN_FPR = 0.01
 # 사람 글을 AI 로 잘못 찍는 쪽이 더 해롭다. 교차검증 기준 0.7 → 0.8: 사람 오탐 0.71% → 0.37%, AI 탐지 89.3% → 84.7%.
 MIN_THRESHOLD = 0.8
 VELOG_MORE = RAW / "train_human_more.jsonl"  # 벨로그 사람 글 추가분 (collect_velog.py, 평가 세트 작성자 제외)
-PETITIONS, PETITION_COUNT = RAW / "petitions_ko.jsonl", 1200
-FORMAL, FORMAL_COUNT = RAW / "formal_ko.jsonl", 800
+PETITIONS = RAW / "petitions_ko.jsonl"
+FORMAL = RAW / "formal_ko.jsonl"
+WIKI_MORE, WIKI_MORE_COUNT = RAW / "wiki_ko_more.jsonl", 1500
+ANSWERS_MORE, ANSWERS_PER_CHAT = RAW / "answers_more.jsonl", 3  # 긴 대화 하나의 말투만 배우지 않게
+MAX_FEATURES = 30000
+POST_AI_WEIGHT = 3
 WIKI = RAW / "wiki_ko.jsonl"
 ANSWERS = ROOT / "data" / "external" / "ko_answers.jsonl"
 GEMINI = RAW / "train_ai_gemini.jsonl"
@@ -98,6 +105,17 @@ def fetch_missing():
                 for page in pages for x in page]
         rows = [r for r in rows if len(r["text"]) < 3000 and len(re.findall("[가-힣]", r["text"])) / max(1, len(r["text"])) > 0.4]
         BLOG.write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+
+
+def make_model():
+    """baseline 과 같은 구조에 글자 조각만 3배. 글 종류가 늘어 10000개로는 서로 자리를 뺏었다."""
+    model = make_baseline_model()
+    model.named_steps["tfidfvectorizer"].set_params(max_features=MAX_FEATURES)
+    return model
+
+
+def prompt_group(prompt):
+    return "a:" + hashlib.sha256(prompt.encode()).hexdigest()[:12]
 
 
 def answer_in_train(r):
@@ -138,7 +156,8 @@ def fit_rows(rows, seed=0):
             c = chunk(r["full"], rng)
             if c:
                 out.append({**r, "text": c})
-    return out
+    # 답변이 많아진 만큼 AI 게시글(벨로그 주제·직접 만든 글·Gemini 링크드인 글)의 비중을 지킨다
+    return out + [r for r in out if r["label"] == "ai" and r["kind"] in ("velog", "manual", "gemini")] * (POST_AI_WEIGHT - 1)
 
 
 def row(kind, label, group, text):
@@ -165,10 +184,17 @@ def load_wide():
         # 벨로그 사람 글이 279개뿐이라, 격식체 글을 넣은 뒤 개발 블로그 사람 글 오탐이 늘었다 (기준 0.7 에서 2%)
         rows += [row("velog", "human", "v:@" + r["author"], r["text"]) for r in read(VELOG_MORE)]  # 작성자 단위로 나눔
     if PETITIONS.exists():
-        petitions = [row("petition", "human", "p:" + r["id"], r["text"]) for r in read(PETITIONS)]
-        rows += [r for r in petitions if len(r["text"]) >= MIN_CHARS][:PETITION_COUNT]
+        rows += [row("petition", "human", "p:" + r["id"], r["text"]) for r in read(PETITIONS)]
     if FORMAL.exists():
-        rows += [row("formal", "human", "f:" + r["title"], r["text"]) for r in read(FORMAL)[:FORMAL_COUNT]]
+        rows += [row("formal", "human", "f:" + r["title"], r["text"]) for r in read(FORMAL)]
+    if WIKI_MORE.exists():  # 묶음 이름이 "x:" 라 아래 시험용 20% 에 들어가지 않는다
+        rows += [row("wiki", "human", "x:" + r["id"], r["text"]) for r in read(WIKI_MORE)[:WIKI_MORE_COUNT]]
+    if ANSWERS_MORE.exists():
+        used = Counter()
+        for r in read(ANSWERS_MORE):
+            used[r["group"]] += 1
+            if used[r["group"]] <= ANSWERS_PER_CHAT:
+                rows.append(row("answer", "ai", r["group"], r["text"]))
     if GEMINI.exists():
         from collect_public import strip_chat  # noqa: PLC0415
         from import_manual import drop_title  # noqa: PLC0415
@@ -177,7 +203,7 @@ def load_wide():
             rows.append(row("gemini", "ai", "g:" + r["topic"], drop_title(strip_chat(r["text"]))))
     for r in read(ANSWERS):  # 학습 절반만. 나머지는 시험용이라 여기 넣지 않는다
         if answer_in_train(r):
-            rows.append(row("answer", "ai", "a:" + hashlib.sha256((r.get("prompt") or r["text"]).encode()).hexdigest()[:12], r["text"]))
+            rows.append(row("answer", "ai", prompt_group(r.get("prompt") or r["text"]), r["text"]))
     rows = [r for r in rows if len(r["text"]) >= MIN_CHARS]
     # 종류마다 묶음의 20% 를 시험용으로 뺀다 (해시 순서라 다시 돌려도 같다)
     held = set()
