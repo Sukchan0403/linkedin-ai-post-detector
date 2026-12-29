@@ -21,7 +21,8 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
   7. 원문 길이 그대로의 사람 글(벨로그 평가 글 원문). 확장은 글을 자르지 않고 700자 구간 중간값으로 판정한다
      (src/judge.js 의 windowScore = 여기 window_score). 1~3 의 평가 글은 길이를 맞춰 잘라 둔 글이다.
   8. Gemini API 로 만든 시험용 링크드인 글 (make_test_gemini.py, 학습에 안 씀)
-  9. (wide 모델) 2022년 11월 이전 국민청원 글 오탐률 (collect_petitions.py, 학습에 안 씀)
+  9. (wide 모델) 2022년 11월 이전 국민청원 글 오탐률 (collect_petitions.py, 학습에 안 쓴 글)
+ 10. (wide 모델) 연설문·담화문 같은 격식체 사람 글 오탐률 (collect_formal.py, 학습에 안 쓴 문서)
 """
 import json
 import math
@@ -45,6 +46,7 @@ LIMITS = {
     "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
     "wide_human_fpr": 0.02,  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
     "petition_human_fpr": 0.02,  # 2022년 11월 이전 국민청원 글 오탐률 상한 (V1 목표와 같은 값)
+    "formal_human_fpr": 0.02,  # 격식체 사람 글 오탐률 상한 (2026-12-29 이전 모델 18%)
     "full_length_human_fpr": 0.01,  # 원문 길이 벨로그 사람 글 오탐률 상한
     "gemini_post_recall": 0.85,  # Gemini API 시험용 링크드인 글 탐지율 하한
 }
@@ -292,16 +294,20 @@ def main():
             wdiff = max(abs(a - model.window_score(t)) for a, t in zip(json.loads(js.stdout), texts_full[:40]))
             check("JS 구간 중간값 == Python 구간 중간값 (긴 글 40개)", f"최대 차이 {wdiff:.1e}", wdiff < 1e-6)
 
-    petitions = ROOT / "data" / "external" / "petitions_ko.jsonl"
-    if path.stem == "wide" and not petitions.exists():
-        results.append(("–", "국민청원 사람 글 오탐률", "건너뜀", "collect_petitions.py 를 먼저 실행"))
-    elif path.stem == "wide":
-        texts_p = [js_normalize(json.loads(l)["text"]) for l in petitions.read_text().split("\n") if l.strip()]
-        texts_p = [t for t in texts_p if len(t) >= 150]  # 확장도 150자 미만은 판단하지 않는다
-        hits = [model.window_score(t) >= limit for t in texts_p]
+    for label, name, key, script in (
+        ("2022년 11월 이전 국민청원 사람 글", "petitions_ko.jsonl", "petition_human_fpr", "collect_petitions.py"),
+        ("격식체(연설문 등) 사람 글", "formal_ko.jsonl", "formal_human_fpr", "collect_formal.py"),
+    ):
+        if path.stem != "wide":
+            break
+        src = ROOT / "data" / "external" / name
+        if not src.exists():
+            results.append(("–", f"{label} 오탐률", "건너뜀", f"{script} 를 먼저 실행"))
+            continue
+        texts_h = [js_normalize(json.loads(l)["text"]) for l in src.read_text(encoding="utf-8").split("\n") if l.strip()]
+        hits = [model.window_score(t) >= limit for t in texts_h if len(t) >= 150]  # 확장도 150자 미만은 판단하지 않는다
         v = rate(hits)
-        check(f"2022년 11월 이전 국민청원 사람 글 오탐률 ({len(hits)}개)", f"{v:.1%}", v <= LIMITS["petition_human_fpr"],
-              f"상한 {LIMITS['petition_human_fpr']:.0%} · {sum(hits)}개 의심")
+        check(f"{label} 오탐률 ({len(hits)}개)", f"{v:.1%}", v <= LIMITS[key], f"상한 {LIMITS[key]:.0%} · {sum(hits)}개 의심")
 
     gem = ROOT / "data" / "external" / "gemini_posts.jsonl"
     if gem.exists():

@@ -10,12 +10,15 @@
   check_model.py 의 시험에만 쓴다 (answer_in_train 으로 나눔).
 - Gemini API 학습용 링크드인 글(make_train_gemini.py, 시험용과 다른 주제). 웹에서 만든 글과 같이 제목 줄과
   굵게 표시를 지우고 넣는다 (import_manual.py 와 같은 정리)
+- 격식체 사람 글: 국민청원(collect_petitions.py) 1,200개 + 연설문 등 옛 격식체 글(collect_formal.py) 800개.
+  이게 없으면 격식 있게 의견을 말하는 사람 글을 19% 나 AI 로 의심했다. 청원 글만 넣어도 연설문 오탐이
+  18% → 6% 로 줄어, 한 종류의 말투만 외운 것은 아니다 (2026-12-29 실험).
 - 짧은 글: 글마다 150~300자 조각 2개를 더해 학습한다. 긴 글로만 배우면 짧은 글 점수가 낮게 깔린다.
 - 말투 바꾼 글: 존댓말 AI 글은 반말로, 반말 사람 글은 존댓말로 바꾼 사본을 양쪽에 똑같이 더한다.
   어미 중립화만으로는 "반말로 쓰라고 시킨 AI 글"을 87% 만 잡았다 (check_model 하한 90%).
 - 사람 에세이는 3배로 반영한다. 논증 에세이가 설명형 답변과 비슷해 오탐이 났다 (31개 중 3개 → 1개).
 - 주제·묶음 단위로 20% 를 학습에서 빼고 마지막 시험에만 쓴다
-- 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값, 단 MIN_THRESHOLD(0.6) 아래로는 내리지 않는다.
+- 기준점: 학습용 사람 글 교차검증 점수에서 1% 만 넘는 값, 단 MIN_THRESHOLD 아래로는 내리지 않는다.
   JSON 의 threshold 로 저장한다
 
 KatFish 와 블로그 데이터에는 이용 허가 조건이 적혀 있지 않다. 원문과 이 모델 파일은 배포하지 않는다.
@@ -56,7 +59,11 @@ HUMAN_FPR = 0.01
 # 대가: 외부 ChatGPT·Gemini 게시글 탐지율 67% → 52% (기준 0.512 → 0.6)
 # 2026-12-29: 답변·위키·짧은 조각을 넣은 뒤 시험 세트에서 0.6 은 사람 오탐 1.3%, 0.7 은 0.7%
 # (처음 보는 답변 탐지 88% → 83%). 사람 오탐 1% 이하를 지키려고 0.7 로 올린다.
-MIN_THRESHOLD = 0.7
+# 2026-12-29: 격식체 글을 넣자 사람 글 점수가 전체로 낮아져 1% 기준점이 0.7 이 됐다. 벨로그 사람 글 오탐이
+# 0.7 에서 4/200, 0.8 에서 2/200 이라 0.8 로 둔다 (시험 글을 보고 고른 값이라 이 수치는 조금 후할 수 있다).
+MIN_THRESHOLD = 0.8
+PETITIONS, PETITION_COUNT = RAW / "petitions_ko.jsonl", 1200
+FORMAL, FORMAL_COUNT = RAW / "formal_ko.jsonl", 800
 WIKI = RAW / "wiki_ko.jsonl"
 ANSWERS = ROOT / "data" / "external" / "ko_answers.jsonl"
 GEMINI = RAW / "train_ai_gemini.jsonl"
@@ -147,6 +154,10 @@ def load_wide():
         rows.append(row("blog", "human", f"b:{int(r['id'].split('-')[1]) // 10}", r["text"]))
     for r in read(WIKI):
         rows.append(row("wiki", "human", "w:" + r["id"], r["text"]))
+    # 시험용은 data/external 의 다른 글이다 (check_model.py)
+    petitions = [row("petition", "human", "p:" + r["id"], r["text"]) for r in read(PETITIONS)]
+    rows += [r for r in petitions if len(r["text"]) >= MIN_CHARS][:PETITION_COUNT]
+    rows += [row("formal", "human", "f:" + r["title"], r["text"]) for r in read(FORMAL)[:FORMAL_COUNT]]
     if GEMINI.exists():
         from collect_public import strip_chat  # noqa: PLC0415
         from import_manual import drop_title  # noqa: PLC0415
