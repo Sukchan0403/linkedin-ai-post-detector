@@ -61,7 +61,9 @@ HUMAN_FPR = 0.01
 # (처음 보는 답변 탐지 88% → 83%). 사람 오탐 1% 이하를 지키려고 0.7 로 올린다.
 # 2026-12-29: 격식체 글을 넣자 사람 글 점수가 전체로 낮아져 1% 기준점이 0.7 이 됐다. 벨로그 사람 글 오탐이
 # 0.7 에서 4/200, 0.8 에서 2/200 이라 0.8 로 둔다 (시험 글을 보고 고른 값이라 이 수치는 조금 후할 수 있다).
-MIN_THRESHOLD = 0.8
+# 2026-12-29: 벨로그 사람 글을 더 넣은 뒤 다시 교차검증으로 정한다. 하한은 0.7 (0.8 은 시험 글을 보고 고른 값이었다).
+MIN_THRESHOLD = 0.7
+VELOG_MORE = RAW / "train_human_more.jsonl"  # 벨로그 사람 글 추가분 (collect_velog.py, 평가 세트 작성자 제외)
 PETITIONS, PETITION_COUNT = RAW / "petitions_ko.jsonl", 1200
 FORMAL, FORMAL_COUNT = RAW / "formal_ko.jsonl", 800
 WIKI = RAW / "wiki_ko.jsonl"
@@ -155,9 +157,14 @@ def load_wide():
     for r in read(WIKI):
         rows.append(row("wiki", "human", "w:" + r["id"], r["text"]))
     # 시험용은 data/external 의 다른 글이다 (check_model.py)
-    petitions = [row("petition", "human", "p:" + r["id"], r["text"]) for r in read(PETITIONS)]
-    rows += [r for r in petitions if len(r["text"]) >= MIN_CHARS][:PETITION_COUNT]
-    rows += [row("formal", "human", "f:" + r["title"], r["text"]) for r in read(FORMAL)[:FORMAL_COUNT]]
+    if VELOG_MORE.exists():
+        # 벨로그 사람 글이 279개뿐이라, 격식체 글을 넣은 뒤 개발 블로그 사람 글 오탐이 늘었다 (기준 0.7 에서 2%)
+        rows += [row("velog", "human", "v:@" + r["author"], r["text"]) for r in read(VELOG_MORE)]  # 작성자 단위로 나눔
+    if PETITIONS.exists():
+        petitions = [row("petition", "human", "p:" + r["id"], r["text"]) for r in read(PETITIONS)]
+        rows += [r for r in petitions if len(r["text"]) >= MIN_CHARS][:PETITION_COUNT]
+    if FORMAL.exists():
+        rows += [row("formal", "human", "f:" + r["title"], r["text"]) for r in read(FORMAL)[:FORMAL_COUNT]]
     if GEMINI.exists():
         from collect_public import strip_chat  # noqa: PLC0415
         from import_manual import drop_title  # noqa: PLC0415

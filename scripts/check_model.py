@@ -17,7 +17,7 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
        (모델이 "사람 = 이런 기호" 를 단서로 쓰지 않는지)
   5. 처음 보는 생성 모델: ChatGPT·Gemini 한국어 글 탐지율 (data/external, prepare_public.py 로 생성)
      일반 답변은 wide 모델이 요청 단위 절반을 학습에 쓰므로, 나머지 절반(train_wide.answer_in_train)만 잰다
-  6. (wide 모델) 학습에서 뺀 사람 글: 블로그·에세이·위키백과 오탐률
+  6. (wide 모델) 학습에서 뺀 사람 글: 벨로그·블로그·에세이·위키백과 오탐률
   7. 원문 길이 그대로의 사람 글(벨로그 평가 글 원문). 확장은 글을 자르지 않고 700자 구간 중간값으로 판정한다
      (src/judge.js 의 windowScore = 여기 window_score). 1~3 의 평가 글은 길이를 맞춰 잘라 둔 글이다.
   8. Gemini API 로 만든 시험용 링크드인 글 (make_test_gemini.py, 학습에 안 씀)
@@ -253,7 +253,7 @@ def main():
         from train_wide import fit_rows, load_wide  # noqa: PLC0415
         train, wide_test = load_wide()
         train = fit_rows(train)
-        for kind in ("blog", "essay", "wiki"):
+        for kind in ("velog", "blog", "essay", "wiki"):
             rows = [r for r in wide_test if (r["kind"], r["label"]) == (kind, "human")]
             v = rate(flagged(rows))
             check(f"학습에서 뺀 {kind} 사람 글 오탐률 ({len(rows)}개)", f"{v:.1%}", v <= LIMITS["wide_human_fpr"],
