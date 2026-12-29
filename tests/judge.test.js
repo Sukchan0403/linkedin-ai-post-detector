@@ -34,3 +34,27 @@ test('의심한 글에서 점수를 올린 문장을 보여준다', () => {
   assert.deepEqual(r.sentences, ['이번 결론은 꽤 분명합니다!']);
   assert.deepEqual(judge(text, m, 1.1).sentences, []);
 });
+
+test('긴 글은 700자 구간마다 점수를 내고 중간값을 쓴다', () => {
+  const { windows, windowScore } = require('../src/judge.js');
+  const long = '첫 문단은 사람이 쓴 것 같은 문장이다. '.repeat(40) + '마지막 문단은 아주 짧다.';
+  const parts = windows(long);
+  assert.ok(parts.length >= 2);
+  parts.forEach((p) => assert.ok(Array.from(p).length <= 700));
+  assert.ok(parts.every((p) => /[.다]$/.test(p)), '문장 끝에서 자른다');
+  // 짧은 글은 구간이 하나라 점수가 통째로 낸 것과 같다
+  assert.deepEqual(windows(KO), [KO]);
+  // 세 구간 점수 0.9, 0.1, 0.2 → 중간값 0.2
+  const scores = [0.9, 0.1, 0.2];
+  let i = 0;
+  const m = { score: () => scores[i++] };
+  const three = '가나다라마바사아자차 문장이다. '.repeat(120);
+  assert.equal(windows(three).length, 3);
+  assert.equal(windowScore(m, three), 0.2);
+});
+
+test('이모지가 있어도 700글자(코드 포인트) 기준으로 자른다', () => {
+  const { windows } = require('../src/judge.js');
+  const text = '🚀 배포를 마쳤다. '.repeat(100);
+  windows(text).forEach((p) => assert.ok(Array.from(p).length <= 700));
+});

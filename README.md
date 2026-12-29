@@ -87,17 +87,21 @@ npm run test:model                           # 오탐 테스트
 현재 한계: `baseline.json`은 개발 주제 글로만 학습해서, 영화 감상문·수필처럼 주제가 다른 AI 글은 10% 안팎만 잡습니다.
 
 `wide.json`은 학생 에세이, 네이버 블로그, ChatGPT·Gemini 일반 답변의 절반, 한국어 위키백과(설명하는 사람 글)를 더해 학습합니다.
-짧은 조각과 말투를 바꾼 사본도 함께 넣습니다. 처음 보는 ChatGPT·Gemini 글을 80~90% 잡고, 학습에서 뺀 사람 글 오탐은 0~0.5%입니다.
+짧은 조각과 말투를 바꾼 사본도 함께 넣습니다. 처음 보는 ChatGPT·Gemini 글을 80~95% 잡고, 학습에 안 쓴 사람 글 오탐은 0~0.7%입니다.
 
 | 시험 (학습에 안 쓴 글) | 결과 |
 |---|---|
-| ChatGPT·Gemini 한국어 게시글 33개 | 90.9% 탐지 |
-| ChatGPT·Gemini 일반 답변 523개 (학습에 안 쓴 절반) | 81.5% 탐지 |
+| Gemini API로 만든 링크드인 글 113개 (`make_test_gemini.py`) | 95.6% 탐지 |
+| ChatGPT·Gemini 한국어 게시글 33개 | 84.8% 탐지 |
+| ChatGPT·Gemini 일반 답변 523개 (학습에 안 쓴 절반) | 80.5% 탐지 |
 | 벨로그·블로그·에세이·위키 사람 글 | 오탐 0~0.5% |
+| 2017~2019년 국민청원 글 2,438개 (`collect_petitions.py`) | 오탐 0.7% (17개) |
 
 일반 답변은 요청 단위로 반을 나눠 학습에 안 쓴 쪽만 시험합니다. 다만 같은 데이터셋에서 나온 글이라, 전혀 다른 곳의 AI 글에서는 더 낮을 수 있습니다.
+Gemini API 글 중 100개는 학습에도 쓴 Flash-Lite 두 모델이 다른 주제로 쓴 글입니다. 학습에 안 쓴 모델의 글은 13개뿐입니다.
 
 ```bash
+python3 scripts/collect_petitions.py                       # 오탐 시험용 사람 글 (학습에 안 씀)
 .venv/bin/python scripts/train_wide.py                     # → models/wide.json
 .venv/bin/python scripts/check_model.py models/wide.json
 ```
@@ -112,6 +116,8 @@ python3 scripts/check_survey.py 응답.csv
 
 위키백과(CC BY-SA)는 `scripts/collect_wiki.py`로 받습니다. 에세이·블로그 데이터에는 이용 허가 조건이 적혀 있지 않아, 확인하기 전까지 원문과 `wide.json`은 배포하지 않습니다.
 실제 한국어 LinkedIn 사람 글의 오탐률은 아직 재지 못했습니다.
+국민청원에서 잘못 의심한 사람 글 17개는 대부분 격식 있는 존댓말로 제도 개선을 주장하는 글이었습니다(17개 중 14개가 "~습니다"체).
+LinkedIn에는 업계 문제를 짚고 의견을 내는 격식체 글이 많아, 실제 오탐률은 이보다 높을 수 있습니다.
 
 ## 한계
 

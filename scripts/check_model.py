@@ -18,6 +18,10 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
   5. 처음 보는 생성 모델: ChatGPT·Gemini 한국어 글 탐지율 (data/external, prepare_public.py 로 생성)
      일반 답변은 wide 모델이 요청 단위 절반을 학습에 쓰므로, 나머지 절반(train_wide.answer_in_train)만 잰다
   6. (wide 모델) 학습에서 뺀 사람 글: 블로그·에세이·위키백과 오탐률
+  7. 원문 길이 그대로의 사람 글(벨로그 평가 글 원문). 확장은 글을 자르지 않고 700자 구간 중간값으로 판정한다
+     (src/judge.js 의 windowScore = 여기 window_score). 1~3 의 평가 글은 길이를 맞춰 잘라 둔 글이다.
+  8. Gemini API 로 만든 시험용 링크드인 글 (make_test_gemini.py, 학습에 안 씀)
+  9. (wide 모델) 2022년 11월 이전 국민청원 글 오탐률 (collect_petitions.py, 학습에 안 씀)
 """
 import json
 import math
@@ -40,6 +44,9 @@ LIMITS = {
     "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
     "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
     "wide_human_fpr": 0.02,  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
+    "petition_human_fpr": 0.02,  # 2022년 11월 이전 국민청원 글 오탐률 상한 (V1 목표와 같은 값)
+    "full_length_human_fpr": 0.01,  # 원문 길이 벨로그 사람 글 오탐률 상한
+    "gemini_post_recall": 0.85,  # Gemini API 시험용 링크드인 글 탐지율 하한
 }
 
 # 지금 모델이 통과하지 못하는 것을 알고 걸어 둔 목표. 통과하기 시작하면 여기서 빼서 정식 검사로 만든다.
@@ -63,6 +70,14 @@ const fs = require('fs');
 const m = require(process.cwd() + '/src/model.js').create(JSON.parse(fs.readFileSync(process.argv[1], 'utf8')));
 const texts = JSON.parse(fs.readFileSync(0, 'utf8'));
 process.stdout.write(JSON.stringify(texts.map(m.score)));
+"""
+
+JS_WINDOW = """
+const fs = require('fs');
+const m = require(process.cwd() + '/src/model.js').create(JSON.parse(fs.readFileSync(process.argv[1], 'utf8')));
+const { windowScore } = require(process.cwd() + '/src/judge.js');
+const texts = JSON.parse(fs.readFileSync(0, 'utf8'));
+process.stdout.write(JSON.stringify(texts.map((t) => windowScore(m, t))));
 """
 
 HON = ("니다", "세요", "어요", "아요", "해요", "에요", "예요", "죠", "네요", "까요", "군요", "요")
@@ -102,6 +117,35 @@ def register(text):
     return "jondae" if sum(e.endswith(HON) for e in ends) / len(ends) >= 0.5 else "banmal"
 
 
+WINDOW, MODEL_MIN_CHARS = 700, 150
+SENTENCE_END = re.compile(r"[.!?…~]+(?=\s|$)|[다요](?=\s|$)")
+
+
+def js_normalize(raw):
+    """src/detector.js normalize 중 LinkedIn 화면 흔적을 뺀 부분 (평가 글에는 그 흔적이 없다)."""
+    text = re.sub(r"[ \t]+", " ", raw.replace("\r", ""))
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def cut_at(text, n):
+    if len(text) <= n:
+        return text
+    head = text[:n]
+    ends = [m.end() for m in SENTENCE_END.finditer(head)]
+    return head[: ends[-1]] if ends else head
+
+
+def windows(text):
+    out, rest = [], text
+    while rest:
+        piece = cut_at(rest, WINDOW)
+        out.append(piece)
+        rest = rest[len(piece):].lstrip()
+        if len(rest) < MODEL_MIN_CHARS:
+            break
+    return out
+
+
 class JsonModel:
     """models/baseline.json 으로 scikit-learn TfidfVectorizer(char_wb) + LogisticRegression 을 재현."""
 
@@ -134,6 +178,12 @@ class JsonModel:
                 if offset == 0:
                     break
 
+    def window_score(self, text):
+        """src/judge.js windowScore 와 같은 계산: 700자 구간 점수의 중간값."""
+        scores = sorted(self.score(w) for w in windows(text))
+        k = len(scores)
+        return scores[k // 2] if k % 2 else (scores[k // 2 - 1] + scores[k // 2]) / 2
+
     def score(self, text):
         tf = Counter(self.vocab[g] for g in self.ngrams(text) if g in self.vocab)
         vec = {i: (1 + math.log(c)) * self.idf[i] for i, c in tf.items()}
@@ -152,7 +202,7 @@ def main():
     test = load("eval")
     humans = [r for r in test if r["label"] == "human"]
     ais = [r for r in test if r["label"] == "ai"]
-    flagged = lambda rows, f=lambda t: t: [model.score(f(r["text"])) >= limit for r in rows]  # noqa: E731
+    flagged = lambda rows, f=lambda t: t: [model.window_score(f(r["text"])) >= limit for r in rows]  # noqa: E731
     rate = lambda xs: sum(xs) / max(1, len(xs))  # noqa: E731
 
     results, failures, known, fixed = [], [], [], []
@@ -227,6 +277,44 @@ def main():
         jdiff = max(abs(a - model.score(t)) for a, t in zip(json.loads(js.stdout), texts))
         check(f"JS 점수 == JSON 점수 ({len(texts)}개)", f"최대 차이 {jdiff:.1e}", jdiff < 1e-6)
 
+    raw_humans = ROOT / "data" / "raw" / "eval_human_200.jsonl"
+    if raw_humans.exists():
+        rows = [json.loads(l) for l in raw_humans.read_text().split("\n") if l.strip()]
+        texts_full = [js_normalize(r["text"]) for r in rows]
+        v = rate([model.window_score(t) >= limit for t in texts_full])
+        check(f"원문 길이 벨로그 사람 글 오탐률 ({len(rows)}개, 중앙값 {sorted(map(len, texts_full))[len(rows) // 2]}자)",
+              f"{v:.1%}", v <= LIMITS["full_length_human_fpr"], f"상한 {LIMITS['full_length_human_fpr']:.0%}")
+        js = subprocess.run(["node", "-e", JS_WINDOW, str(path)], input=json.dumps(texts_full[:40]),
+                            capture_output=True, text=True, check=False, cwd=ROOT)
+        if js.returncode != 0:
+            check("JS 구간 점수 == Python 구간 점수", "node 실행 실패", False, js.stderr.strip()[-200:])
+        else:
+            wdiff = max(abs(a - model.window_score(t)) for a, t in zip(json.loads(js.stdout), texts_full[:40]))
+            check("JS 구간 중간값 == Python 구간 중간값 (긴 글 40개)", f"최대 차이 {wdiff:.1e}", wdiff < 1e-6)
+
+    petitions = ROOT / "data" / "external" / "petitions_ko.jsonl"
+    if path.stem == "wide" and not petitions.exists():
+        results.append(("–", "국민청원 사람 글 오탐률", "건너뜀", "collect_petitions.py 를 먼저 실행"))
+    elif path.stem == "wide":
+        texts_p = [js_normalize(json.loads(l)["text"]) for l in petitions.read_text().split("\n") if l.strip()]
+        texts_p = [t for t in texts_p if len(t) >= 150]  # 확장도 150자 미만은 판단하지 않는다
+        hits = [model.window_score(t) >= limit for t in texts_p]
+        v = rate(hits)
+        check(f"2022년 11월 이전 국민청원 사람 글 오탐률 ({len(hits)}개)", f"{v:.1%}", v <= LIMITS["petition_human_fpr"],
+              f"상한 {LIMITS['petition_human_fpr']:.0%} · {sum(hits)}개 의심")
+
+    gem = ROOT / "data" / "external" / "gemini_posts.jsonl"
+    if gem.exists():
+        rows = [json.loads(l) for l in gem.read_text().split("\n") if l.strip()]
+        hits = [model.window_score(js_normalize(r["text"])) >= limit for r in rows]
+        by = {}
+        for r, hit in zip(rows, hits):
+            by.setdefault(r.get("generator", "?"), []).append(hit)
+        detail = ", ".join(f"{g} {sum(v)}/{len(v)}" for g, v in sorted(by.items()))
+        v = rate(hits)
+        check(f"Gemini API 시험용 링크드인 글 탐지율 ({len(rows)}개)", f"{v:.1%}", v >= LIMITS["gemini_post_recall"],
+              f"하한 {LIMITS['gemini_post_recall']:.0%} · {detail}")
+
     from match_format import normalize  # noqa: PLC0415
 
     for key, (label, name) in EXTERNAL.items():
@@ -238,7 +326,7 @@ def main():
         if key == "external_answer_recall":
             from train_wide import answer_in_train  # noqa: PLC0415
             rows = [r for r in rows if not answer_in_train(r)]
-        hits = [model.score(normalize(r["text"])) >= limit for r in rows]
+        hits = [model.window_score(normalize(r["text"])) >= limit for r in rows]
         by_family = {}
         for r, hit in zip(rows, hits):
             by_family.setdefault(r.get("family", "?"), []).append(hit)
