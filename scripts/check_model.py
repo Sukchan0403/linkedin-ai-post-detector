@@ -16,7 +16,8 @@ KNOWN_FAILING 에 든 항목은 실패해도 종료 코드에 반영하지 않�
   4-1. 기호 정리: 벨로그식 기호(.., ~, -, 괄호)를 정리한 사람 글도 오탐이 늘지 않는지
        (모델이 "사람 = 이런 기호" 를 단서로 쓰지 않는지)
   5. 처음 보는 생성 모델: ChatGPT·Gemini 한국어 글 탐지율 (data/external, prepare_public.py 로 생성)
-     학습 데이터가 Claude 글뿐이라 지금은 실패한다 → KNOWN_FAILING
+     일반 답변은 wide 모델이 요청 단위 절반을 학습에 쓰므로, 나머지 절반(train_wide.answer_in_train)만 잰다
+  6. (wide 모델) 학습에서 뺀 사람 글: 블로그·에세이·위키백과 오탐률
 """
 import json
 import math
@@ -38,14 +39,16 @@ LIMITS = {
     "tidied_human_fpr": 0.02,  # 기호 정리한 사람 글 오탐률 상한 (2026-12-24 모델 1.0%)
     "external_post_recall": 0.80,  # ChatGPT·Gemini 한국어 게시글 탐지율 하한
     "external_answer_recall": 0.70,  # ChatGPT·Gemini 한국어 일반 답변 탐지율 하한 (게시글이 아니라 기준을 낮춤)
+    "wide_human_fpr": 0.02,  # wide 시험용 사람 글(블로그·에세이·위키) 종류별 오탐률 상한
 }
 
 # 지금 모델이 통과하지 못하는 것을 알고 걸어 둔 목표. 통과하기 시작하면 여기서 빼서 정식 검사로 만든다.
+# baseline.json 은 Claude 글로만 학습해 외부 탐지율 2개를 통과하지 못한다. wide.json 에서는 정식 검사.
 KNOWN_FAILING = {"external_post_recall", "external_answer_recall"}
 
 EXTERNAL = {
     "external_post_recall": ("ChatGPT·Gemini 한국어 게시글", "ko_posts.jsonl"),
-    "external_answer_recall": ("ChatGPT·Gemini 한국어 일반 답변", "ko_answers.jsonl"),
+    "external_answer_recall": ("ChatGPT·Gemini 한국어 일반 답변 (학습에 안 쓴 절반)", "ko_answers.jsonl"),
 }
 
 # 존댓말 때문에 AI 로 잘못 찍혔던 사람 글 (2026-12-24 확인). 평가 세트 글이므로 학습에는 넣지 않는다.
@@ -155,7 +158,7 @@ def main():
     results, failures, known, fixed = [], [], [], []
 
     def check(name, value, ok, detail="", key=None):
-        if key in KNOWN_FAILING:
+        if key in KNOWN_FAILING and path.stem != "wide":
             (fixed if ok else known).append(name)
             mark = "✔" if ok else "✖ (알려진 실패)"
         else:
@@ -195,8 +198,14 @@ def main():
           f"상한 {LIMITS['tidied_human_fpr']:.0%}")
 
     if path.stem == "wide":
-        from train_wide import load_wide  # noqa: PLC0415
-        train = load_wide()[0]
+        from train_wide import fit_rows, load_wide  # noqa: PLC0415
+        train, wide_test = load_wide()
+        train = fit_rows(train)
+        for kind in ("blog", "essay", "wiki"):
+            rows = [r for r in wide_test if (r["kind"], r["label"]) == (kind, "human")]
+            v = rate(flagged(rows))
+            check(f"학습에서 뺀 {kind} 사람 글 오탐률 ({len(rows)}개)", f"{v:.1%}", v <= LIMITS["wide_human_fpr"],
+                  f"상한 {LIMITS['wide_human_fpr']:.0%}")
     else:
         train = load("train")
     sk = make_model().fit(*xy(train))
@@ -226,6 +235,9 @@ def main():
             results.append(("–", label, "건너뜀", "collect_public.py → prepare_public.py 를 먼저 실행"))
             continue
         rows = [json.loads(l) for l in ext.read_text().split("\n") if l.strip()]
+        if key == "external_answer_recall":
+            from train_wide import answer_in_train  # noqa: PLC0415
+            rows = [r for r in rows if not answer_in_train(r)]
         hits = [model.score(normalize(r["text"])) >= limit for r in rows]
         by_family = {}
         for r, hit in zip(rows, hits):
